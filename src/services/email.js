@@ -26,6 +26,8 @@ export function clientUrl() {
 // Sends one email. Returns false when SMTP is not configured, so the caller can continue safely.
 export async function sendMail({ to, subject, text }) {
   if (process.env.BREVO_API_KEY) {
+    if (!process.env.BREVO_SENDER_EMAIL)
+      throw new Error('Set BREVO_SENDER_EMAIL to a verified Brevo sender address')
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       signal: AbortSignal.timeout(15000),
@@ -41,7 +43,7 @@ export async function sendMail({ to, subject, text }) {
         textContent: text,
       }),
     })
-    if (!response.ok) throw new Error('Brevo email delivery failed')
+    if (!response.ok) throw new Error(`Brevo email delivery failed (${response.status})`)
     return true
   }
   if (process.env.NODE_ENV === 'production')

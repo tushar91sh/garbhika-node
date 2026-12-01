@@ -19,8 +19,9 @@ export const Mother = model('MotherProfile', {
 })
 export const Expert = model('ExpertProfile', {
   user: { ...oid('User', true), unique: true }, headline: String, bio: String, city: String, languages: [String], yearsExp: Number,
+  serviceTypes: { type: [{ type: String, enum: ['garbh','yoga','nutrition','psych','mental','guidance','lactation'] }], default: () => [] },
   googleCipher: {type:String,select:false}, safetyOnCall: {type:Boolean,default:false},
-  registration: String, photoUrl: String, verification: { status: { type: String, default: 'pending' }, checks: { type: [Boolean], default: () => [false,false,false,false,false] }, reason: String, documents: [mixed], expiresAt: Date, documentPolicyVersion:Number, autoPaused:Boolean, submittedAt:Date },
+  registration: String, photoUrl: String, verification: { status: { type: String, default: 'pending' }, checks: { type: [Boolean], default: () => [false,false,false,false,false] }, reason: String, documents: [mixed], expiresAt: Date, documentPolicyVersion:Number, autoPaused:Boolean, submittedAt:Date, reviewAttested:Boolean, reviewedBy:oid('User'), reviewedAt:Date, reviewHistory:{type:[mixed],default:()=>[]} },
   accepting: { type: Boolean, default: false }, commissionPct: { type: Number, default: 20 }, isCoach: { type: Boolean, default: false },
   rating: { type: Number, default: 0 }, reviewCount: { type: Number, default: 0 }, bank: { accountName: String, accountLast4: String, ifsc: String, razorpayContactId: String }, lockVersion: { type: Number, default: 0 },
 })

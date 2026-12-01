@@ -12,7 +12,7 @@ const interests = [
 
 // Fixed consultation times. A booking takes one expert + day + time slot.
 const timeSlots = ['09:00', '10:30', '12:00', '14:00', '15:30', '17:00']
-const statuses = ['held','requested','proposed','confirmed','in_progress','completed','cancelled','cancelled_by_mother','cancelled_by_expert','declined','expired','no_show_mother','no_show_expert']
+const statuses = ['held','requested','proposed','confirmed','in_progress','completed','cancelled','cancelled_by_mother','cancelled_by_expert','cancelled_by_admin','declined','expired','no_show_mother','no_show_expert']
 const activeStatuses = ['requested', 'held', 'confirmed', 'in_progress']
 
 const bookingSchema = new mongoose.Schema(
@@ -28,6 +28,9 @@ const bookingSchema = new mongoose.Schema(
     roomId: String, roomUrl: String, attendance: { motherJoinAt: Date, expertJoinAt: Date, motherLeaveAt: Date, expertLeaveAt: Date },
     cancel: { by: String, at: Date, reason: String }, payoutId: { type: mongoose.Schema.Types.ObjectId, ref:'Payout' },
     name: { type: String, required: true, trim: true, maxlength: 80 },
+    intakeCipher: { type: String, select: false },
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    termsAcceptedAt: Date, cancellationPolicyVersion: { type: String, trim: true, default: '2026-11-28' },
     email: { type: String, required: true, lowercase: true, trim: true },
     preferredDate: { type: Date, required: true },
     dateKey: { type: String, required: true },

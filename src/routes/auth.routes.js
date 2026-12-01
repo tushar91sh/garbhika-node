@@ -11,7 +11,7 @@ import {
   validEmail,
 } from '../utils/validation.js'
 import { createResetToken, sha256 } from '../services/tokens.js'
-import { sendMail, clientUrl } from '../services/email.js'
+import { sendMail, sendMailSafely, clientUrl } from '../services/email.js'
 import {
   challengeFor,
   developmentBypass,
@@ -192,6 +192,11 @@ router.post('/verification/confirm', async (req, res) => {
     user,
     'Incorrect code. Request a new code after 5 unsuccessful attempts.',
   )
+  sendMailSafely({
+    to: user.email,
+    subject: 'Your Garbhika email is verified',
+    text: `Hi ${user.name},\n\nYour Garbhika email address has been verified successfully. You can now sign in and use your account.\n\n${clientUrl()}/login`,
+  })
   res.json(await issueSession(user,res))
 })
 router.post('/verification/development-bypass', async (req, res) => {
@@ -223,7 +228,7 @@ router.post('/refresh', async (req,res) => {
  res.json(await rotateSession(req,res))
 })
 router.get('/me', requireAuth, (req, res) =>
-  res.json({ user: safeUser(req.user) }),
+  res.set('Cache-Control', 'no-store').json({ user: safeUser(req.user) }),
 )
 router.post('/logout', requireAuth, async (req, res) => {
   await User.updateOne({ _id: req.user.id }, { $inc: { tokenVersion: 1 } })
@@ -289,6 +294,12 @@ router.post('/reset-password', async (req, res) => {
     { new: true },
   )
   assert(user, 'This reset link is invalid or has expired.')
+  sendMailSafely({
+    to: user.email,
+    subject: 'Your Garbhika password was changed',
+    text: `Hi ${user.name},\n\nThe password for your Garbhika account was changed. If you did not make this change, contact Garbhika support immediately.\n\n${clientUrl()}/login`,
+  })
   res.json({ message: 'Password updated. Please sign in again.' })
 })
+
 export default router

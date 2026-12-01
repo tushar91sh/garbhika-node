@@ -9,12 +9,14 @@ import { assert } from '../utils/validation.js'
 import { DAY,HOUR,MIN,istDate,activeStates,validDate,cancellationPolicy } from './policy.js'
 import { encrypt } from './security.js'
 import { razor,paymentMock } from './integrations.js'
-export async function transaction(fn) {
-  const session=await mongoose.startSession()
-  try {let result;await session.withTransaction(async()=>{result=await fn(session)});return result}
-  catch(e){if(/Transaction numbers|replica set|mongos/i.test(e.message)){e.status=503;e.message='Booking requires MongoDB Atlas or a local replica set. See GARBHIKA_SETUP.md.'}throw e}
-  finally{await session.endSession()}
+// Execute each MongoDB operation separately so local standalone MongoDB works.
+// The optional session argument stays undefined for compatibility with the
+// existing call sites; no MongoDB session or multi-document transaction starts.
+export async function individualWrites(fn) {
+  return fn(undefined)
 }
+// Keep the old export name for existing modules while migrating call sites.
+export const transaction = individualWrites
 export async function motherFor(user) {
   let m=await Mother.findOne({user:user.id})
   if(!m) {
@@ -67,11 +69,14 @@ export async function slotsFor(expertId,serviceId,from,to,{limit=Infinity,forReq
     }
   }return result
 }
-export async function createBooking(user,input,{welcome=false}={}) {
+export async function createBooking(user,input,{welcome=false,createdBy=null}={}) {
   const m=await motherFor(user);assert(m.consents.terms&&m.consents.privacy,'Complete onboarding and accept the terms/privacy policy before booking.')
+  assert(input.acceptedTerms===true,'Accept the booking, cancellation, and privacy terms before booking.')
+  assert(String(input.reason||'').trim().length>=3,'Add a short reason for booking.')
   const service=await Service.findOne({_id:input.serviceId,active:true});assert(service,'Service not found.',404)
   assert(['instant','request'].includes(input.mode),'Choose instant or request booking.')
   assert(['credit','paid'].includes(input.paymentKind)||welcome&&input.paymentKind==='welcome','Choose credit or paid booking.')
+  const paymentBypassed=input.paymentKind==='paid'&&!(process.env.RAZORPAY_KEY_ID&&process.env.RAZORPAY_KEY_SECRET)
   if(welcome)assert(input.mode==='instant'&&service.type==='guidance'&&String(service.expert)===String(m.coach),'The free welcome call must be with your assigned coach.')
   const expert=await Expert.findOne({user:service.expert,accepting:true,'verification.status':'approved'});assert(expert&&!credentialBlock(expert),'Expert is not bookable.',409)
   const a=await availabilityFor(service.expert);assert(input.mode==='instant'?a.allowInstant:a.allowRequests,'This booking mode is disabled.')
@@ -84,9 +89,9 @@ export async function createBooking(user,input,{welcome=false}={}) {
     const instantCredit=input.mode==='instant'&&input.paymentKind==='credit',instantFree=welcome&&input.paymentKind==='welcome'
     if(instantFree)assert((await Mother.updateOne({_id:m.id,welcomeUsedAt:null},{$set:{welcomeUsedAt:new Date()}},{session})).modifiedCount,'Your free welcome call has already been used.',409)
     if(instantCredit)assert((await Mother.updateOne({_id:m.id,credits:{$gt:0}},{$inc:{credits:-1}},{session})).modifiedCount,'No credits are available.',409)
-    const [b]=await Booking.create([{mother:user.id,user:user.id,expert:service.expert,service:service.id,mode:input.mode,name:user.name,email:user.email,expertKey:String(service.expert),expertId:String(service.expert),expertName:(await User.findById(service.expert).session(session))?.name,preferredDate:slot.startAt||new Date(input.date+'T12:00:00+05:30'),...Object.fromEntries(Object.entries(slot).filter(([k])=>k!=='expert'&&k!=='a')),durationMin:service.durationMin,status:input.mode==='request'?'requested':instantCredit||instantFree?'confirmed':'held',holdUntil:input.mode==='instant'?new Date(Date.now()+10*MIN):undefined,request:input.mode==='request'?{date:input.date,window:input.window,noteCipher:encrypt(String(input.note||'').slice(0,3000)),expiresAt:new Date(Date.now()+DAY)}:undefined,payment:{kind:input.paymentKind,amount:instantFree?0:service.priceInr,status:instantFree?'welcome':instantCredit?'credit_used':'pending',creditUsed:instantCredit,captured:instantCredit||instantFree}}],{session});return b
+    const [b]=await Booking.create([{mother:user.id,user:user.id,expert:service.expert,service:service.id,mode:input.mode,name:user.name,email:user.email,intakeCipher:encrypt(String(input.reason).trim().slice(0,500)),createdBy:createdBy||undefined,termsAcceptedAt:new Date(),cancellationPolicyVersion:'2026-11-28',expertKey:String(service.expert),expertId:String(service.expert),expertName:(await User.findById(service.expert).session(session))?.name,preferredDate:slot.startAt||new Date(input.date+'T12:00:00+05:30'),...Object.fromEntries(Object.entries(slot).filter(([k])=>k!=='expert'&&k!=='a')),durationMin:service.durationMin,status:input.mode==='request'?'requested':instantCredit||instantFree||paymentBypassed?'confirmed':'held',holdUntil:input.mode==='instant'&&!instantCredit&&!instantFree&&!paymentBypassed?new Date(Date.now()+10*MIN):undefined,request:input.mode==='request'?{date:input.date,window:input.window,noteCipher:encrypt(String(input.note||'').slice(0,3000)),expiresAt:new Date(Date.now()+DAY)}:undefined,payment:{kind:paymentBypassed?'bypass':input.paymentKind,amount:instantFree||paymentBypassed?0:service.priceInr,status:paymentBypassed?'not_required':instantFree?'welcome':instantCredit?'credit_used':'pending',creditUsed:instantCredit,captured:instantCredit||instantFree}}],{session});return b
   })
-  if(input.paymentKind==='paid'){
+  if(input.paymentKind==='paid'&&!paymentBypassed){
     try{
       if(paymentMock()){booking.payment.orderId='mock_'+booking.id;booking.payment.status='mock_pending'}
       else {const order=await razor('/orders',{amount:service.priceInr*100,currency:'INR',receipt:booking.id,notes:{bookingId:booking.id},payment_capture:input.mode==='instant'?1:0});booking.payment.orderId=order.id}
@@ -112,8 +117,8 @@ export async function confirmRequest(b,startAt) {
     const slot=await checkSlot(service,startAt,session)
     const local=slot.startAt;const localHour=new Date(+local+330*MIN).getUTCHours();const windowRange={morning:[8,12],afternoon:[12,16],evening:[16,20]}[current.request.window];assert(current.status==='proposed'||istDate(local)===current.request.date&&localHour>=windowRange[0]&&localHour<windowRange[1],'Accept a time on the requested date or propose alternatives.')
     if(current.payment.kind==='credit')assert((await Mother.updateOne({user:b.mother,credits:{$gt:0}},{$inc:{credits:-1}},{session})).modifiedCount,'Mother has no remaining credits.',409)
-    else assert(['authorized','captured','mock_authorized'].includes(current.payment.status),'Payment authorization has not arrived. Ask the mother to complete checkout.',409)
-    Object.assign(current,{startAt:slot.startAt,endAt:slot.endAt,dateKey:slot.dateKey,timeSlot:slot.timeSlot,status:current.payment.kind==='credit'||current.payment.captured?'confirmed':'held',holdUntil:new Date(Date.now()+10*MIN)})
+    else if(current.payment.kind!=='bypass')assert(['authorized','captured','mock_authorized'].includes(current.payment.status),'Payment authorization has not arrived. Ask the mother to complete checkout.',409)
+    Object.assign(current,{startAt:slot.startAt,endAt:slot.endAt,dateKey:slot.dateKey,timeSlot:slot.timeSlot,status:current.payment.kind==='credit'||current.payment.kind==='bypass'||current.payment.captured?'confirmed':'held',holdUntil:current.payment.kind==='bypass'?undefined:new Date(Date.now()+10*MIN)})
     if(current.payment.kind==='credit'){current.payment.creditUsed=true;current.payment.captured=true;current.payment.status='credit_used'}
     await current.save({session});return current
   })
@@ -128,11 +133,11 @@ export async function cancelBooking(b,by,reason) {
   assert(['held','requested','proposed','confirmed'].includes(b.status),'This booking can no longer be cancelled.',409)
   assert(String(reason||'').trim().length>=3,'A cancellation reason is required.')
   const policy=cancellationPolicy(b,by)
-  const current=await Booking.findOneAndUpdate({_id:b.id,status:b.status},{$set:{status:by==='expert'?'cancelled_by_expert':'cancelled_by_mother',cancel:{by,at:new Date(),reason:String(reason).slice(0,500)},'payment.refundFraction':policy.fraction,'payment.refundReason':reason,'payment.refundState':'pending'}},{new:true})
+  const current=await Booking.findOneAndUpdate({_id:b.id,status:b.status},{$set:{status:by==='admin'?'cancelled_by_admin':by==='expert'?'cancelled_by_expert':'cancelled_by_mother',cancel:{by,at:new Date(),reason:String(reason).slice(0,500)},'payment.refundFraction':policy.fraction,'payment.refundReason':reason,'payment.refundState':policy.fraction>0?'pending':'not_applicable'}},{new:true})
   assert(current,'Booking changed. Refresh and retry.',409)
   if(policy.goodwill)await Mother.updateOne({user:b.mother},{$inc:{goodwillInr:policy.goodwill}})
-  await refundBooking(current,policy.fraction)
-  await both(current,'booking.cancelled','Session cancelled')
+  if(policy.fraction>0)await refundBooking(current,policy.fraction)
+  await both(current,'booking.cancelled',by==='admin'?'Appointment cancelled by Garbhika':'Session cancelled')
   return current
 }
 export async function refundBooking(b,fraction) {

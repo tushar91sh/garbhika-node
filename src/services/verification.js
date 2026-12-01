@@ -77,7 +77,7 @@ export async function issueOtp(user) {
     'Please wait 60 seconds between codes. Maximum 5 codes per hour.',
     429,
   )
-  if (developmentBypass())
+  if (developmentBypass() && !process.env.BREVO_API_KEY)
     return {
       devBypassAvailable: true,
       developmentCode: code,

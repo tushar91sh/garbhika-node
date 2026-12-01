@@ -1,7 +1,7 @@
 import {applicationChecklist} from './onboarding.js'
 import {scheduledOn,scheduleLabel} from './schedules.js'
 import {bookingReadiness} from './bookability.js'
-import {credentialBlock} from './credentials.js'
+import {credentialBlock,requiredCredentials,applicationDocumentSpecs,matchesApplicationDocument,expertServiceTypes} from './credentials.js'
 import {loadCarePolicy} from './configuration.js'
 import { Router } from 'express'
 import { emitUser } from './realtime.js'
@@ -38,11 +38,14 @@ router.post('/expert/apply',async(req,res)=>{
  assert(b.acceptTerms===true,'Accept the expert terms and privacy policy.')
  assert(clean(b.headline)&&clean(b.city)&&Array.isArray(b.languages)&&b.languages.some(x=>clean(x)),'Professional role, city and languages are required.')
  assert(clean(b.registration).length>=3&&Number.isInteger(Number(b.yearsExp))&&Number(b.yearsExp)>=0,'Registration and experience are required.')
+ assert(Array.isArray(b.serviceTypes)&&b.serviceTypes.length>0&&b.serviceTypes.length<=expertServiceTypes.length&&b.serviceTypes.every(type=>expertServiceTypes.includes(type)),'Select one or more valid services you are qualified to provide.')
  assert(!await User.exists({email:clean(b.email).toLowerCase()}),'This email already has an account.',409)
  const user=await User.create({name:clean(b.name),email:clean(b.email).toLowerCase(),passwordHash:await User.hashPassword(b.password),role:'expert',status:'pending',emailVerified:false})
- await Expert.create({user:user.id,verification:{documentPolicyVersion:2,status:'draft'},headline:clean(b.headline),bio:clean(b.bio),city:clean(b.city),languages:Array.isArray(b.languages)?b.languages.map(clean):['English'],registration:clean(b.registration),yearsExp:Number(b.yearsExp),commissionPct:Number((await Settings.findOne({key:'defaultCommissionPct'}))?.value??20)})
+ await Expert.create({user:user.id,serviceTypes:[...new Set(b.serviceTypes)],verification:{documentPolicyVersion:3,status:'draft'},headline:clean(b.headline),bio:clean(b.bio),city:clean(b.city),languages:Array.isArray(b.languages)?b.languages.map(clean):['English'],registration:clean(b.registration),yearsExp:Number(b.yearsExp),commissionPct:Number((await Settings.findOne({key:'defaultCommissionPct'}))?.value??20)})
  await availabilityFor(user.id)
- res.status(201).json({message:'Details saved. Upload all four required documents, then submit your application for review.'})
+ await alert(user.id,'expert.application','Expert application started','Your expert account is set up. Upload the documents for each selected service and submit your application for review.')
+ for(const adminUser of await User.find({role:{$in:['admin','superadmin']},status:'active'}))await alert(adminUser.id,'expert.application','New expert application started',`${user.name} has created an expert account and will submit documents for review.`)
+ res.status(201).json({message:'Details saved. Upload the documents required for your selected services, then submit your application for review.'})
 })
 router.get('/me/dashboard',...mother,async(req,res)=>{
  const m=await motherFor(req.user),bookings=await Booking.find({mother:req.user.id,status:{$in:['confirmed','requested','proposed','held','in_progress']}}).populate('service').sort({startAt:1}).limit(30)
@@ -78,12 +81,15 @@ router.post('/me/cancel-deletion',...mother,async(req,res)=>{await Mother.update
 router.get('/me/notifications',...auth,async(req,res)=>list(res,Notification,{user:req.user.id},req))
 router.patch('/me/notifications/:id',...auth,async(req,res)=>{await Notification.updateOne({_id:id(req.params.id),user:req.user.id},{$set:{readAt:new Date()}});res.json({ok:true})})
 router.get('/care/bookings',...auth,async(req,res)=>{
+ assert(isMother(req.user)||req.user.role==='expert'||isAdmin(req.user),'This role cannot access bookings.',403)
  const filter=isMother(req.user)?{$or:[{mother:req.user.id},{user:req.user.id}]}:req.user.role==='expert'?{expert:req.user.id}:{}
  if(req.query.status)filter.status=req.query.status
- await list(res,Booking,filter,req,[{path:'service'},{path:'mother',select:'name'},{path:'expert',select:'name'}],'-request.noteCipher')
+ const p=page(req),q=Booking.find(filter).populate([{path:'service'},{path:'mother',select:'name'},{path:'expert',select:'name'}]).select('-request.noteCipher +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
+ const items=await q
+ res.json({items:items.map(b=>{const value=b.toObject();value.reason=b.intakeCipher?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;return value}),...p,total:await Booking.countDocuments(filter)})
 })
 router.post('/bookings',...mother,async(req,res)=>{const booking=await createBooking(req.user,req.body);res.status(201).json({booking,keyId:process.env.RAZORPAY_KEY_ID,mock:paymentMock()})})
-router.post('/bookings/:id/mock-payment',...mother,async(req,res)=>{const b=await ownBooking(req);res.json({booking:await mockPayment(b)})})
+router.post('/bookings/:id/mock-payment',...auth,async(req,res)=>{assert(isMother(req.user)||isAdmin(req.user),'Payment access denied.',403);const b=await ownBooking(req);res.json({booking:await mockPayment(b)})})
 router.post('/bookings/:id/cancel',...auth,async(req,res)=>{const b=await ownBooking(req);if(!b.mode){assert(isMother(req.user)&&['requested','confirmed'].includes(b.status),'Booking cannot be cancelled.');b.status='cancelled';await b.save();return res.json({booking:b})}assert(isMother(req.user)||req.user.role==='expert','Use the admin refund action.',403);res.json({booking:await cancelBooking(b,req.user.role==='expert'?'expert':'mother',req.body.reason)})})
 router.patch('/me/bookings/:id/cancel',...mother,async(req,res)=>{const b=await ownBooking(req);if(b.mode)return res.json({booking:await cancelBooking(b,'mother',req.body.reason||'Cancelled by mother')});assert(b.status==='requested'||b.status==='confirmed','Booking cannot be cancelled.');b.status='cancelled';await b.save();res.json({booking:b})})
 router.post('/bookings/:id/reschedule',...mother,async(req,res)=>{
@@ -118,7 +124,7 @@ router.put('/expert/profile',...expert,async(req,res)=>{
 })
 router.post('/expert/services',...expert,async(req,res)=>{
  const e=await Expert.findOne({user:req.user.id});assert(e.verification.status==='approved','Expert approval required.',403)
- const b=req.body;assert(services.includes(b.type)&&clean(b.title)&&Number.isInteger(Number(b.durationMin))&&b.durationMin>=15&&b.durationMin<=120&&b.priceInr>=500&&b.priceInr<=3000,'Service must have a title, duration 15–120 min and price ₹500–₹3,000.')
+ const b=req.body;assert(services.includes(b.type)&&(!e.serviceTypes?.length||e.serviceTypes.includes(b.type)),'You can offer only the services approved for your application.',403);assert(clean(b.title)&&Number.isInteger(Number(b.durationMin))&&b.durationMin>=15&&b.durationMin<=120&&b.priceInr>=500&&b.priceInr<=3000,'Service must have a title, duration 15–120 min and price ₹500–₹3,000.')
  const fields={type:b.type,title:clean(b.title),durationMin:Number(b.durationMin),priceInr:Number(b.priceInr),active:b.active!==false}
  const s=b.id?await Service.findOneAndUpdate({_id:id(b.id),expert:req.user.id},{$set:fields},{new:true,runValidators:true}):await Service.create({expert:req.user.id,...fields});assert(s,'Service not found.',404);res.json({service:s})
 })
@@ -207,23 +213,74 @@ router.get('/care/templates',...expert,async(req,res)=>res.json({items:await Car
 router.get('/admin/care/overview',...admin,async(req,res)=>{
  const all=await Booking.find({mother:{$exists:true}}).select('status payment service mode'),confirmed=all.filter(b=>['confirmed','in_progress','completed'].includes(b.status));res.json({mothers:await User.countDocuments({role:{$in:['user','mother']},status:'active'}),experts:await Expert.countDocuments({'verification.status':'approved'}),sessions:all.length,gmv:all.filter(b=>b.payment?.captured).reduce((s,b)=>s+b.payment.amount,0),pendingExperts:await Expert.countDocuments({'verification.status':'pending'}),pendingRequests:all.filter(b=>['requested','proposed'].includes(b.status)).length,refunds:all.filter(b=>b.payment?.refundState==='pending').length,reportedReviews:await Review.countDocuments({reportReason:{$exists:true,$ne:''}}),confirmRate:all.length?Math.round(confirmed.length/all.length*100):0})
 })
-router.get('/admin/care/experts',...admin,async(req,res)=>list(res,Expert,req.query.includeDrafts==='true'?{}:{'verification.status':{$ne:'draft'}},req,{path:'user',select:'name email status'}))
+router.get('/admin/care/experts',...admin,async(req,res)=>list(res,Expert,req.query.includeDrafts==='true'?{}:{'verification.status':{$ne:'draft'}},req,[{path:'user',select:'name email status'},{path:'verification.reviewedBy',select:'name email'}]))
 router.patch('/admin/experts/:id/verification',...admin,async(req,res)=>{
- const e=await Expert.findById(id(req.params.id));assert(e,'Expert not found.',404);const b=req.body,before=e.verification.toObject();assert(['approved','rejected','more_info','pending'].includes(b.status),'Invalid verification status.')
- assert(Array.isArray(b.checks)&&b.checks.length===5&&b.checks.every(v=>typeof v==='boolean'),'Five verification checks are required.')
- if(b.status==='approved'){assert(e.verification.status!=='draft','The expert must complete documents and submit the application first.');if(e.verification.documentPolicyVersion===2)assert(applicationChecklist(e).every(x=>x.ready&&x.status==='verified'),'Verify the latest required documents with valid expiry dates before approval.');assert(b.checks.every(Boolean),'Complete all five checks before approval.');assert(!credentialBlock({...e.toObject(),verification:{...e.verification.toObject(),expiresAt:undefined}}),'Verify all required documents with current expiry dates before approval.')}
- if(['rejected','more_info'].includes(b.status))assert(clean(b.reason).length>=3,'Provide a reason.')
- if(b.expiresAt)assert(validDate(b.expiresAt)&&+new Date(b.expiresAt)>Date.now(),'Enter a future credential expiry date.')
- e.verification={...e.verification.toObject(),status:b.status,autoPaused:false,checks:b.checks,reason:clean(b.reason),expiresAt:b.expiresAt||undefined};e.accepting=b.status==='approved';if(req.user.role==='superadmin'&&b.commissionPct!==undefined){assert([15,20].includes(Number(b.commissionPct)),'Commission must be 15 or 20%.');e.commissionPct=Number(b.commissionPct)}
+ const e=await Expert.findById(id(req.params.id));assert(e,'Expert not found.',404)
+ const b=req.body,before=e.verification.toObject()
+ assert(['approved','rejected','more_info','pending'].includes(b.status),'Choose an application verdict.')
+ if(b.status==='pending')assert(!['draft','pending'].includes(e.verification.status)&&clean(b.reason).length>=3,'Reopening a reviewed application requires a completed verdict and a reason.')
+ const legacyChecks=Array.isArray(b.checks)&&[1,5].includes(b.checks.length)&&b.checks.every(v=>typeof v==='boolean')
+ const attested=b.reviewAttested===true||(Array.isArray(b.checks)&&b.checks.length===5&&b.checks.every(Boolean))
+ if(b.status!=='pending')assert(attested,'Confirm that you reviewed all documents and verified the expert details before submitting a verdict.')
+ if(b.status==='approved'){
+  assert(e.verification.status!=='draft','The expert must submit the completed application first.')
+  assert(attested,'Confirm that you reviewed all documents and verified the expert details before approval.')
+  if([2,3].includes(e.verification.documentPolicyVersion)){
+   const checklist=applicationChecklist(e)
+   assert(checklist.every(x=>x.ready),'A required document is missing, rejected, or expired. Ask the expert to correct it before approval.')
+   const documents=e.verification.documents||[]
+   for(const spec of applicationDocumentSpecs(e)){
+    const latest=documents.filter(doc=>matchesApplicationDocument(doc,spec)).at(-1)
+    assert(latest,'A required credential is missing: '+spec.label+'.')
+    latest.status='verified';latest.reviewReason='Verified during the administrator’s application review.';latest.verifiedBy=req.user.id;latest.verifiedAt=new Date()
+   }
+   e.markModified('verification.documents')
+  }
+  assert(!credentialBlock({...e.toObject(),verification:{...e.verification.toObject(),expiresAt:undefined}}),'A required credential is missing or expired.')
+ }
+ if(['rejected','more_info'].includes(b.status))assert(clean(b.reason).length>=3,'Add a reason so the expert knows what to do next.')
+ const checks=legacyChecks?b.checks:(e.verification.checks||[false])
+ const reviewedAt=new Date(),reason=clean(b.reason),reviewHistory=[...(e.verification.reviewHistory||[]),{status:b.status,reason,reviewedBy:req.user.id,reviewedAt,reviewAttested:attested,documentStatuses:(e.verification.documents||[]).map(doc=>({kind:doc.kind,status:doc.status,documentId:doc.documentId}))}].slice(-50)
+ e.verification={...e.verification.toObject(),status:b.status,autoPaused:false,checks,reviewAttested:attested,reviewedBy:req.user.id,reviewedAt,reason,reviewHistory,expiresAt:b.expiresAt||undefined}
+ e.accepting=false
+ if(req.user.role==='superadmin'&&b.commissionPct!==undefined){assert([15,20].includes(Number(b.commissionPct)),'Commission must be 15 or 20%.');e.commissionPct=Number(b.commissionPct)}
  if(req.user.role==='superadmin')e.isCoach=b.isCoach===true
- await e.save();await User.updateOne({_id:e.user},{$set:{status:b.status==='approved'?'active':'pending',...(b.status==='approved'?{emailVerified:true,verificationMethod:'admin'}:{})}})
- await audit(req,'expert.verification',e.id,before,{status:b.status,checks:b.checks},b.reason);await alert(e.user,'expert.verification','Expert application updated',b.status==='approved'?'Approved. Set your services and availability to begin.':clean(b.reason)||'Your application is under review.');res.json({profile:e})
+ await e.save();const accountUpdate=await User.updateOne({_id:e.user},{$set:{status:b.status==='approved'?'active':'pending',...(b.status==='approved'?{emailVerified:true,verificationMethod:'admin'}:{})}});assert(accountUpdate.matchedCount===1,'Expert account status could not be updated.',409)
+ await audit(req,'expert.verification',e.id,before,{status:b.status,reviewAttested:attested,documentCount:e.verification.documents?.length||0},b.reason)
+ await alert(e.user,'expert.verification','Expert application updated',b.status==='approved'?'Your application is approved. Complete your profile, services, and availability to start accepting bookings.':clean(b.reason)||'Your application is under review.')
+ res.json({profile:e})
 })
-router.get('/admin/care/bookings',...admin,async(req,res)=>list(res,Booking,req.query.status?{status:req.query.status}:{},req,[{path:'mother expert',select:'name'},{path:'service',select:'title'}],'-request.noteCipher -notes'))
+router.get('/admin/care/bookings',...admin,async(req,res)=>{
+ const p=page(req),filter=req.query.status?{status:req.query.status}:{},items=await Booking.find(filter).populate([{path:'mother',select:'name email'},{path:'expert',select:'name'},{path:'service',select:'title'}]).select('-request.noteCipher -notes +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
+ res.json({items:items.map(b=>{const value=b.toObject();value.reason=b.intakeCipher?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;return value}),...p,total:await Booking.countDocuments(filter)})
+})
+router.post('/admin/bookings',...admin,async(req,res)=>{
+ const customer=await User.findOne({_id:id(req.body.customerId),role:{$in:['user','mother']},status:'active'});assert(customer,'Choose an active customer account.',404)
+ assert(clean(req.body.adminReason).length>=3,'Provide a reason for creating this booking on the customer’s behalf.')
+ assert(req.body.acceptedTerms===true,'Confirm the customer has accepted the booking, cancellation, and privacy terms.')
+ assert(req.body.mode==='instant','Admin-created bookings must use an available confirmed slot.')
+ const booking=await createBooking(customer,req.body,{createdBy:req.user.id})
+ await audit(req,'booking.created_for_customer',booking.id,null,{customer:customer.id,expert:booking.expert,service:booking.service,slot:booking.startAt},req.body.adminReason)
+ res.status(201).json({booking,keyId:process.env.RAZORPAY_KEY_ID,mock:paymentMock()})
+})
+router.post('/admin/bookings/:id/cancel',...admin,async(req,res)=>{
+ const booking=await Booking.findById(id(req.params.id));assert(booking,'Booking not found.',404)
+ assert(booking.mother,'Only individual customer appointments can be cancelled here.',400)
+ const before={status:booking.status,payment:booking.payment?.status}
+ const updated=await cancelBooking(booking,'admin',req.body.reason)
+ await audit(req,'booking.cancelled_by_admin',booking.id,before,{status:updated.status,refundFraction:updated.payment?.refundFraction},req.body.reason)
+ res.json({booking:updated})
+})
 router.post('/admin/bookings/:id/refund',...admin,async(req,res)=>{const b=await Booking.findById(id(req.params.id));assert(b,'Booking not found.',404);assert([0.5,1].includes(Number(req.body.fraction))&&clean(req.body.reason).length>=3,'Choose full/50% refund and provide a reason.');const amount=b.payment.amount*Number(req.body.fraction);assert(req.user.role==='superadmin'||amount<=5000,'Refunds above ₹5,000 require superadmin.',403);assert(!b.payment.refunded,'Refund already processed.',409);b.payment.refundFraction=Number(req.body.fraction);b.payment.refundReason=clean(req.body.reason);b.payment.refundState='pending';await b.save();await refundBooking(b,Number(req.body.fraction));await audit(req,'booking.refund',b.id,{captured:b.payment.captured},{fraction:req.body.fraction},req.body.reason);res.json({ok:true})})
 router.post('/admin/bookings/:id/reassign',...admin,async(req,res)=>{
  const b=await Booking.findById(id(req.params.id));assert(b&&b.status==='confirmed','Only confirmed bookings can be reassigned.');assert(clean(req.body.reason).length>=3,'Provide a reassignment reason.');const old=await Service.findById(b.service),s=await Service.findOne({_id:id(req.body.serviceId),active:true,type:old.type,durationMin:b.durationMin});assert(s,'Choose a replacement with the same service and duration.')
  await transaction(async session=>{for(const expertId of [String(b.expert),String(s.expert)].sort())await Expert.updateOne({user:expertId},{$inc:{lockVersion:1}},{session});const current=await Booking.findOne({_id:b.id,status:'confirmed',expert:b.expert}).session(session);assert(current,'Booking changed.',409);await checkSlot(s,b.startAt,session,{ignoreId:b.id,reschedule:true});current.expert=s.expert;current.expertKey=String(s.expert);current.expertId=String(s.expert);current.expertName=(await User.findById(s.expert).session(session)).name;current.service=s.id;await current.save({session})});await audit(req,'booking.reassign',b.id,{expert:b.expert},{expert:s.expert},req.body.reason);res.json({ok:true})
+})
+router.get('/admin/care/customers',...admin,async(req,res)=>{
+ const filter={role:{$in:['user','mother']},status:'active'},term=clean(req.query.q).slice(0,80)
+ if(term){const escaped=term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');filter.$or=[{name:new RegExp(escaped,'i')},{email:new RegExp(escaped,'i')}]}
+ const p=page(req),items=await User.find(filter).select('name email role status').sort({name:1}).skip((p.page-1)*p.limit).limit(p.limit)
+ res.json({items,...p,total:await User.countDocuments(filter)})
 })
 router.get('/admin/care/users',...admin,async(req,res)=>list(res,User,{},req,null,'name email role status createdAt'))
 router.patch('/admin/users/:id/status',...admin,async(req,res)=>{const u=await User.findById(id(req.params.id));assert(u&&u.id!==req.user.id,'Cannot change your own status.');assert(!isAdmin(u)||req.user.role==='superadmin','Only superadmin can manage administrators.',403);assert(['active','suspended'].includes(req.body.status)&&clean(req.body.reason).length>=3,'A status and reason are required.');const before=u.status;u.status=req.body.status;u.tokenVersion++;await u.save();await audit(req,'user.status',u.id,before,u.status,req.body.reason);res.json({user:safeUser(u)})})

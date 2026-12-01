@@ -8,6 +8,7 @@ import { validateProfile } from '../utils/profile.js'
 import { isValidId } from '../utils/ids.js'
 import { recordAudit } from '../services/audit.js'
 import { sendBookingStatus } from '../services/bookingMail.js'
+import { sendMailSafely, clientUrl } from '../services/email.js'
 
 // Logged-in customer routes. Every query is scoped to req.user, so customers only ever see or change their own data.
 const router = Router()
@@ -62,6 +63,11 @@ router.post('/password', async (req, res) => {
     action: 'auth.password_change',
     resource: 'users',
     resourceId: user.id,
+  })
+  sendMailSafely({
+    to: user.email,
+    subject: 'Your Garbhika password was changed',
+    text: `Hi ${user.name},\n\nThe password for your Garbhika account was changed. If you did not make this change, contact Garbhika support immediately.\n\n${clientUrl()}/login`,
   })
   res.json({ message: 'Password updated.' })
 })

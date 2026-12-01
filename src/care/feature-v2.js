@@ -6,7 +6,7 @@ import {Expert,Document,Task,TaskCheck,CareTemplate} from './models.js'
 import Booking from '../models/Booking.js'
 import AuditLog from '../models/AuditLog.js'
 import User from '../models/User.js'
-import {credentialBlock,validateCredentialInput,documentExpiry,requiredCredentials} from './credentials.js'
+import {credentialBlock,validateCredentialInput,documentExpiry,requiredCredentials,applicationDocumentSpecs,matchesApplicationDocument} from './credentials.js'
 import {normalizeSchedule,scheduledOn,scheduleDates,scheduleLabel} from './schedules.js'
 import {slotsFor,alert} from './booking.js'
 import {DAY,istDate,validDate} from './policy.js'
@@ -18,11 +18,12 @@ router.post('/expert/profile/credentials',...expert,async(req,res)=>{
  const input=req.body,fields=validateCredentialInput(input),documentId=id(input.documentId)
  const document=await Document.findOne({_id:documentId,owner:req.user.id});assert(document,'Upload a document owned by your account.',403)
  const e=await Expert.findOne({user:req.user.id});assert(e,'Expert profile not found.',404)
+ if(fields.kind==='service_qualification')assert((e.serviceTypes||[]).includes(fields.serviceType),'This service was not selected in your expert application.',403)
  assert(!(e.verification.documents||[]).some(d=>String(d.documentId)===String(documentId)),'This document is already submitted.',409)
  const before=e.verification.toObject()
  e.verification.documents.push({documentId:String(documentId),name:document.name,...fields,status:'pending',submittedAt:new Date()})
  // Legacy approvals keep their original approval rules until an administrator explicitly adopts per-document verification.
- if(e.verification.status!=='approved')e.verification.documentPolicyVersion=2
+ if(e.verification.status!=='approved'&&e.verification.documentPolicyVersion!==3)e.verification.documentPolicyVersion=2
  if(e.verification.status==='pending'&&e.verification.submittedAt)e.verification.status='draft'
  e.markModified('verification.documents');await e.save()
  await audit(req,'credential.submitted',e.id,{documentCount:before.documents?.length||0},{kind:fields.kind,documentId},'Document submitted for verification')
@@ -33,12 +34,13 @@ router.patch('/admin/experts/:id/documents/:documentId',...admin,async(req,res)=
  const index=(e.verification.documents||[]).findIndex(d=>String(d.documentId)===req.params.documentId);assert(index>=0,'Document not found.',404)
  const before={...e.verification.documents[index]},input=req.body
  assert(['verified','rejected'].includes(input.status)&&clean(input.reason).length>=3,'Choose verified/rejected and enter a reason.')
- const fields=validateCredentialInput({kind:input.kind||before.kind,expiresOn:input.expiresOn===undefined?before.expiresOn:input.expiresOn})
+ const fields=validateCredentialInput({kind:input.kind||before.kind,serviceType:input.serviceType||before.serviceType,expiresOn:input.expiresOn===undefined?before.expiresOn:input.expiresOn})
  if(input.status==='verified')assert(!fields.expiresOn||documentExpiry(fields)>=Date.now(),'An expired document cannot be verified.')
  e.verification.documents[index]={...before,...fields,status:input.status,reviewReason:clean(input.reason).slice(0,1000),verifiedBy:req.user.id,verifiedAt:new Date()}
  e.markModified('verification.documents')
  // Adopt the strict policy when all four document categories have individually verified records.
  if(requiredCredentials.every(kind=>e.verification.documents.some(d=>d.kind===kind&&d.status==='verified')))e.verification.documentPolicyVersion=2
+ if(e.verification.documentPolicyVersion===3&&applicationDocumentSpecs(e).every(spec=>e.verification.documents.some(d=>matchesApplicationDocument(d,spec)&&d.status==='verified')))e.verification.documentPolicyVersion=3
  if(credentialBlock(e)){e.accepting=false;e.verification.autoPaused=true}
  // Re-approval clears the automatic pause, but never silently changes the expert's manual accepting/paused setting.
  if(!credentialBlock(e))e.verification.autoPaused=false

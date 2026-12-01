@@ -8,9 +8,11 @@ export const plans={sanctuary:{name:'Sanctuary',price:0,credits:0},village:{name
 export const redFlags=['Bleeding','Reduced baby movement','Severe headache','Blurred vision','Fluid leak']
 export function canSeeHealth({actor,mother,hasBooking,shared=true}) {return String(actor.id)===String(mother.user)||actor.role==='expert'&&hasBooking&&mother.consents?.shareMedical===true&&shared}
 export function cancellationPolicy(booking,by,now=Date.now()) {
+  if (by==='admin') return {fraction:1,goodwill:0}
   if (by==='expert') return {fraction:1,goodwill:200}
   if (['requested','proposed','held'].includes(booking.status)) return {fraction:1,goodwill:0}
-  return {fraction:+new Date(booking.startAt)-now>=12*HOUR?1:0.5,goodwill:0}
+  const hoursRemaining=(+new Date(booking.startAt)-now)/HOUR
+  return {fraction:hoursRemaining>=12?1:hoursRemaining>=5?0.25:0,goodwill:0}
 }
 export function payoutFor(booking,commission=20) {
   const gross=booking.payment?.kind==='credit'?(booking.durationMin>=45?950:600):booking.payment?.amount||0

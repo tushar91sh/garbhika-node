@@ -5,7 +5,7 @@ import { sendOtherChannels } from './channels.js'
 import User from '../models/User.js'
 import { Job,Notification,Message,Expert,Note,Mother,Subscription,Payout,Settings,Journal,Task,TaskCheck,Thread,Document,AccessLog,Refresh,Review,Group,GroupRegistration } from './models.js'
 import { alert,both,refundBooking,transaction } from './booking.js'
-import { sendMail } from '../services/email.js'
+import { sendMail,clientUrl } from '../services/email.js'
 import { DAY,HOUR,MIN,payoutFor } from './policy.js'
 async function deliver(job) {
  if(job.type==='room'){const b=await Booking.findById(job.payload.bookingId);if(b?.status==='confirmed')await (await import('./integrations.js')).roomFor(b)}
@@ -13,8 +13,21 @@ async function deliver(job) {
   const n=await Notification.findById(job.payload.notification);if(!n)return
   const user=await User.findById(n.user),m=await Mother.findOne({user:n.user})
   if(!user||user.status==='deleted')return
-  if((m?.channels||user.notificationChannels)?.email===false&&!/payment|subscription|account/.test(n.type))return
-  const sent=await sendMail({to:user.email,subject:'Garbhika: '+n.title,text:n.body+'\nOpen your dashboard for details.'})
+  if((m?.channels||user.notificationChannels)?.email===false&&!/payment|subscription|account|booking|session|expert\.|refund/.test(n.type))return
+  const bookingId=n.payload?.bookingId
+  let details=''
+  if(bookingId){
+   const b=await Booking.findById(bookingId).populate([{path:'service',select:'title durationMin priceInr'},{path:'expert',select:'name'},{path:'mother',select:'name'}])
+   if(b){
+    const service=b.service?.title||'Garbhika consultation'
+    const expertName=b.expert?.name||'Your Garbhika expert'
+    const date=b.startAt?new Intl.DateTimeFormat('en-IN',{dateStyle:'full',timeStyle:'short',timeZone:'Asia/Kolkata'}).format(b.startAt):b.preferredDate?new Intl.DateTimeFormat('en-IN',{dateStyle:'full',timeZone:'Asia/Kolkata'}).format(b.preferredDate):'To be arranged with the expert'
+    const payment=b.payment?.kind==='bypass'?'Payment is temporarily skipped; no payment was collected.':`Payment status: ${b.payment?.status||'pending'}.`
+    details=`\n\nConsultation: ${service}\nExpert: ${expertName}\nTime (IST): ${date}\nStatus: ${b.status}\n${payment}\nReference: ${b.id}`
+   }
+  }
+  const dashboardUrl=user.role==='expert'?`${clientUrl()}/expert`:`${clientUrl()}/dashboard/sessions`
+  const sent=await sendMail({to:user.email,subject:'Garbhika: '+n.title,text:`Hi ${user.name||''},\n\n${n.body}${details}\n\nOpen your Garbhika dashboard: ${dashboardUrl}`})
   if(!sent)throw new Error('Email delivery is not configured')
  }
  if(job.type==='channels'){const n=await Notification.findById(job.payload.notification);if(n){const user=await User.findById(n.user);if(user&&user.status!=='deleted')await sendOtherChannels(n,user)}}
@@ -74,7 +87,7 @@ export async function tickJobs() {
 export async function createPayoutBatches() {
  const experts=await Expert.find({'verification.status':'approved'})
  const rate=Number((await Settings.findOne({key:'payoutTdsPct'}))?.value||0)
- for(const e of experts){const candidates=await Booking.find({expert:e.user,status:'completed',endAt:{$lte:new Date(Date.now()-48*HOUR)},payoutId:null}),eligible=[]
+ for(const e of experts){const candidates=await Booking.find({expert:e.user,status:'completed','payment.captured':true,endAt:{$lte:new Date(Date.now()-48*HOUR)},payoutId:null}),eligible=[]
   for(const b of candidates)if(await Note.exists({booking:b.id,status:'published'}))eligible.push(b)
   const hosted=await Group.find({host:e.user,startAt:{$lte:new Date(Date.now()-48*HOUR)}}),groupIds=hosted.filter(g=>+g.startAt+g.durationMin*MIN<=Date.now()-48*HOUR).map(g=>g.id)
   const groupCandidates=await GroupRegistration.find({group:{$in:groupIds},status:'confirmed',amount:{$gt:0},payoutId:null})

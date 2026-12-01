@@ -1,22 +1,51 @@
 import {DAY,istDate,validDate} from './policy.js'
 export const credentialTypes=['identity','degree','registration','insurance','other']
 export const requiredCredentials=['identity','degree','registration','insurance']
+export const expertServiceTypes=['garbh','yoga','nutrition','psych','mental','guidance','lactation']
+export const serviceQualificationLabels={
+ garbh:'Garbh Sanskar or prenatal education training certificate',
+ yoga:'Yoga instructor qualification or certification',
+ nutrition:'Nutrition or dietetics qualification certificate',
+ psych:'Psychology qualification and applicable professional registration',
+ mental:'Mental wellness or counselling qualification certificate',
+ guidance:'Maternal health or pregnancy guidance qualification',
+ lactation:'Lactation consultant qualification or certification',
+}
+export function applicationDocumentSpecs(profile){
+ if(profile?.verification?.documentPolicyVersion===3){
+  const selected=[...new Set((profile.serviceTypes||[]).filter(x=>expertServiceTypes.includes(x)))]
+  return [
+   {key:'identity',kind:'identity',label:'Identity document (Aadhaar / PAN)'},
+   {key:'degree',kind:'degree',label:'Highest relevant degree certificate'},
+   ...selected.map(serviceType=>({key:'service_qualification:'+serviceType,kind:'service_qualification',serviceType,label:serviceQualificationLabels[serviceType]})),
+  ]
+ }
+ return requiredCredentials.map(kind=>({key:kind,kind,label:kind==='identity'?'Identity document':kind==='degree'?'Degree certificate':kind==='registration'?'Professional registration':'Professional insurance'}))
+}
+export function matchesApplicationDocument(document,spec){return document?.kind===spec.kind&&(spec.serviceType?document.serviceType===spec.serviceType:!document.serviceType)}
 export function documentExpiry(document){
  if(document.expiresOn)return +new Date(document.expiresOn+'T23:59:59.999+05:30')
  return document.expiresAt?+new Date(document.expiresAt):null
 }
 export function credentialBlock(profile,now=Date.now()){
  const verification=profile?.verification||{},docs=verification.documents||[]
- if(verification.documentPolicyVersion===2){
+ if(verification.documentPolicyVersion===3){
+  for(const spec of applicationDocumentSpecs(profile)){
+   const verified=docs.filter(d=>matchesApplicationDocument(d,spec)&&d.status==='verified')
+   if(!verified.some(d=>documentExpiry(d)===null||documentExpiry(d)>=now))return spec.label+' needs verification or renewal.'
+  }
+ }else if(verification.documentPolicyVersion===2){
   for(const kind of requiredCredentials){const verified=docs.filter(d=>d.kind===kind&&d.status==='verified');if(!verified.some(d=>documentExpiry(d)===null||documentExpiry(d)>=now))return kind+' document needs verification or renewal.'}
  }else if(verification.expiresAt&&+new Date(verification.expiresAt)<=now)return 'Credential expired.'
  return null
 }
 export function validateCredentialInput(input){
- if(!credentialTypes.includes(input.kind))throw Object.assign(new Error('Choose a document type.'),{status:400})
+ const allowed=[...credentialTypes,'service_qualification']
+ if(!allowed.includes(input.kind))throw Object.assign(new Error('Choose a document type.'),{status:400})
  if(input.expiresOn&&!validDate(input.expiresOn))throw Object.assign(new Error('Enter a valid expiry date.'),{status:400})
  if(['registration','insurance'].includes(input.kind)&&!validDate(input.expiresOn))throw Object.assign(new Error('Registration and insurance require an expiry date.'),{status:400})
- return {kind:input.kind,expiresOn:input.expiresOn||null}
+ if(input.kind==='service_qualification'&&!expertServiceTypes.includes(input.serviceType))throw Object.assign(new Error('Choose the service this qualification supports.'),{status:400})
+ return {kind:input.kind,expiresOn:input.expiresOn||null,...(input.kind==='service_qualification'?{serviceType:input.serviceType}:{})}
 }
 export async function processCredentialReminders({now=Date.now(),Expert,User,alert}){
  const staff=await User.find({role:{$in:['admin','superadmin']},status:'active'}).select('_id')

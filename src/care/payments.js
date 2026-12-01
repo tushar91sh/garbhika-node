@@ -12,7 +12,7 @@ export async function processPayment(payment) {
  if(b.payment.captured && b.payment.paymentId===payment.id)return
  if(!['authorized','captured'].includes(payment.status))return
  b.payment.paymentId=payment.id;b.payment.status=payment.status;b.payment.captured=payment.status==='captured'
- if(['cancelled_by_mother','cancelled_by_expert','declined','expired'].includes(b.status)){
+ if(['cancelled_by_mother','cancelled_by_expert','cancelled_by_admin','declined','expired'].includes(b.status)){
    await b.save();if(b.payment.captured)await refundBooking(b,b.payment.refundFraction||1);return
  }
  if(b.mode==='instant' || b.status==='held'){

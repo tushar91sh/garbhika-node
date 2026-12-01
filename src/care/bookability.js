@@ -6,7 +6,7 @@ export function bookingReadiness(profile, user, services = [], availability, now
   const approved = profile?.verification?.status === 'approved'
   const credentials = approved && !credentialBlock(profile, now)
   const active = user?.status === 'active'
-  const service = services.some(s => s.active && s.title?.trim() &&
+  const service = services.some(s => s.active && (!profile?.serviceTypes?.length || profile.serviceTypes.includes(s.type)) && s.title?.trim() &&
     s.durationMin >= 15 && s.durationMin <= 120 && s.priceInr >= 500 && s.priceInr <= 3000)
   const schedule = !!availability && ((availability.weekly || []).some(b => b.start < b.end) ||
     (availability.overrides || []).some(b => !b.closed && b.date >= new Date(now + 330 * 60000).toISOString().slice(0, 10) && b.start < b.end))
