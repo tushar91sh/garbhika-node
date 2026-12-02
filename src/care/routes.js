@@ -8,6 +8,7 @@ import { emitUser } from './realtime.js'
 import mongoose from 'mongoose'
 import { randomBytes } from 'node:crypto'
 import User from '../models/User.js'
+import { challengeFor, developmentBypass, issueOtp } from '../services/verification.js'
 import Booking from '../models/Booking.js'
 import Inquiry from '../models/Inquiry.js'
 import Subscriber from '../models/Subscriber.js'
@@ -45,7 +46,13 @@ router.post('/expert/apply',async(req,res)=>{
  await availabilityFor(user.id)
  await alert(user.id,'expert.application','Expert application started','Your expert account is set up. Upload the documents for each selected service and submit your application for review.')
  for(const adminUser of await User.find({role:{$in:['admin','superadmin']},status:'active'}))await alert(adminUser.id,'expert.application','New expert application started',`${user.name} has created an expert account and will submit documents for review.`)
- res.status(201).json({message:'Details saved. Upload the documents required for your selected services, then submit your application for review.'})
+ const challenge=challengeFor(user)
+ try{
+  const delivery=await issueOtp(user)
+  res.status(201).json({verificationRequired:true,challenge,email:user.email,...delivery})
+ }catch{
+  res.status(201).json({verificationRequired:true,challenge,email:user.email,deliveryFailed:true,devBypassAvailable:developmentBypass(),message:'Your details are saved, but the verification email could not be sent. Use Resend code to try again.'})
+ }
 })
 router.get('/me/dashboard',...mother,async(req,res)=>{
  const m=await motherFor(req.user),bookings=await Booking.find({mother:req.user.id,status:{$in:['confirmed','requested','proposed','held','in_progress']}}).populate('service').sort({startAt:1}).limit(30)

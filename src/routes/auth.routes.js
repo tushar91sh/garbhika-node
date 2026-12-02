@@ -103,7 +103,7 @@ router.post('/login', async (req, res) => {
     { $set: { tokenVersion: 0 } },
   )
   assert(!['suspended','deleted'].includes(user.status), 'This account is not active.',403)
-  if (!(user.role==='expert'&&user.status==='pending') && !verified(user))
+  if (!verified(user))
     return res.json({
       verificationRequired: true,
       challenge: challengeFor(user),
