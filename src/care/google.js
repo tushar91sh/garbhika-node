@@ -28,7 +28,7 @@ export async function googleBusy(expertId,date){
  const cacheKey=String(expertId)+':'+date,previous=cache.get(cacheKey);if(previous&&previous.expiresAt>Date.now())return previous.items
  const e=await Expert.findOne({user:expertId}).select('+googleCipher');if(!e?.googleCipher){cache.set(cacheKey,{expiresAt:Date.now()+30000,items:[]});return []}
  const credentials=decrypt(e.googleCipher)
- if(credentials.expiresAt<Date.now()+60000){const data=await token({grant_type:'refresh_token',refresh_token:credentials.refreshToken});credentials.accessToken=data.access_token;credentials.expiresAt=Date.now()+data.expires_in*1000}
+ if(credentials.expiresAt<Date.now()+60000){const data=await token({grant_type:'refresh_token',refresh_token:credentials.refreshToken});credentials.accessToken=data.access_token;credentials.expiresAt=Date.now()+data.expires_in*1000;await Expert.updateOne({user:expertId},{$set:{googleCipher:encrypt(credentials)}})}
  const from=new Date(date+'T00:00:00+05:30'),to=new Date(+from+86400000)
  const r=await fetch('https://www.googleapis.com/calendar/v3/freeBusy',{method:'POST',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+credentials.accessToken,'Content-Type':'application/json'},body:JSON.stringify({timeMin:from.toISOString(),timeMax:to.toISOString(),items:[{id:'primary'}]})});const data=await r.json();assert(r.ok&&!data.calendars?.primary?.errors,'Could not verify Google Calendar availability. Retry or reconnect the calendar.',503)
  const items=data.calendars?.primary?.busy||[];cache.set(cacheKey,{expiresAt:Date.now()+30000,items});if(cache.size>500)cache.delete(cache.keys().next().value);return items

@@ -39,8 +39,8 @@ router.patch('/admin/experts/:id/documents/:documentId',...admin,async(req,res)=
  e.verification.documents[index]={...before,...fields,status:input.status,reviewReason:clean(input.reason).slice(0,1000),verifiedBy:req.user.id,verifiedAt:new Date()}
  e.markModified('verification.documents')
  // Adopt the strict policy when all four document categories have individually verified records.
- if(requiredCredentials.every(kind=>e.verification.documents.some(d=>d.kind===kind&&d.status==='verified')))e.verification.documentPolicyVersion=2
- if(e.verification.documentPolicyVersion===3&&applicationDocumentSpecs(e).every(spec=>e.verification.documents.some(d=>matchesApplicationDocument(d,spec)&&d.status==='verified')))e.verification.documentPolicyVersion=3
+ // Per-service policy (v3) is never downgraded; only legacy applications adopt the strict four-document policy.
+ if(e.verification.documentPolicyVersion!==3&&requiredCredentials.every(kind=>e.verification.documents.some(d=>d.kind===kind&&d.status==='verified')))e.verification.documentPolicyVersion=2
  if(credentialBlock(e)){e.accepting=false;e.verification.autoPaused=true}
  // Re-approval clears the automatic pause, but never silently changes the expert's manual accepting/paused setting.
  if(!credentialBlock(e))e.verification.autoPaused=false

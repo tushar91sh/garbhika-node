@@ -19,6 +19,7 @@ async function scan(buffer) {
 router.post('/care/documents',requireAuth,async(req,res)=>{
  const b=req.body;assert(['application/pdf','image/jpeg','image/png'].includes(b.mime),'Only PDF, JPG and PNG are accepted.')
  assert(typeof b.base64==='string'&&/^[A-Za-z0-9+/]*={0,2}$/.test(b.base64),'Invalid file encoding.')
+ assert(await Document.countDocuments({owner:req.user.id})<50,'Document limit reached. Contact support to upload more.',429)
  const buffer=Buffer.from(b.base64,'base64');assert(buffer.length>0&&buffer.length<=10*1024*1024,'File must be between 1 byte and 10 MB.')
  const valid=b.mime==='application/pdf'?buffer.subarray(0,5).toString()==='%PDF-':b.mime==='image/png'?buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):buffer[0]===255&&buffer[1]===216&&buffer[2]===255
  assert(valid,'The file content does not match its file type.');await scan(buffer)

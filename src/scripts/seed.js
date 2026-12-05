@@ -21,7 +21,7 @@ const customer = await User.findOneAndUpdate(
     email: 'customer@garbhika.test',
     role: 'user',
     emailVerified: true,
-    verificationMethod: 'development',
+    verificationMethod: 'admin',
     tokenVersion: 0,
     passwordHash: await User.hashPassword(password),
   },

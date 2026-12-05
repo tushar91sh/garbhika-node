@@ -28,7 +28,8 @@ test('health reads require booking, profile consent and journal-entry sharing; a
 test('cancellation exact 12-hour boundary, late cancellation and expert goodwill',()=>{
  const now=Date.now(),b={status:'confirmed',startAt:new Date(now+12*HOUR)}
  assert.equal(cancellationPolicy(b,'mother',now).fraction,1)
- assert.equal(cancellationPolicy({...b,startAt:new Date(now+12*HOUR-1)},'mother',now).fraction,.5)
+ assert.equal(cancellationPolicy({...b,startAt:new Date(now+12*HOUR-1)},'mother',now).fraction,.25)
+ assert.equal(cancellationPolicy({...b,startAt:new Date(now+5*HOUR-1)},'mother',now).fraction,0)
  assert.deepEqual(cancellationPolicy(b,'expert',now),{fraction:1,goodwill:200})
  assert.equal(cancellationPolicy({...b,status:'requested'},'mother',now).fraction,1)
 })

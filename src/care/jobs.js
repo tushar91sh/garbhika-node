@@ -3,7 +3,7 @@ import { loadCarePolicy } from './configuration.js'
 import Booking from '../models/Booking.js'
 import { sendOtherChannels } from './channels.js'
 import User from '../models/User.js'
-import { Job,Notification,Message,Expert,Note,Mother,Subscription,Payout,Settings,Journal,Task,TaskCheck,Thread,Document,AccessLog,Refresh,Review,Group,GroupRegistration } from './models.js'
+import { PushSubscription,Job,Notification,Message,Expert,Note,Mother,Subscription,Payout,Settings,Journal,Task,TaskCheck,Thread,Document,AccessLog,Refresh,Review,Group,GroupRegistration } from './models.js'
 import { alert,both,refundBooking,transaction } from './booking.js'
 import { sendMail,clientUrl } from '../services/email.js'
 import { DAY,HOUR,MIN,payoutFor } from './policy.js'
@@ -55,7 +55,12 @@ export async function tickJobs() {
  // Confirmed calls only: attendance comes from the signature-verified provider webhook.
  for(const b of await Booking.find({status:{$in:['confirmed','in_progress']},startAt:{$lte:new Date(Date.now()-15*MIN)}}).limit(100)){
   const mother=!!b.attendance?.motherJoinAt,expert=!!b.attendance?.expertJoinAt
-  if(!expert||!mother){
+  // Attendance is only trustworthy when the video provider and its signed webhook are configured.
+  const tracked=!!(process.env.DAILY_API_KEY&&process.env.DAILY_WEBHOOK_SECRET)
+  if(tracked&&!expert&&!mother){
+    const claim=await Booking.updateOne({_id:b.id,status:{$in:['confirmed','in_progress']}},{$set:{status:'no_show_both'}})
+    if(claim.modifiedCount)for(const a of staff)await alert(a.id,'session.no_show_both','Session needs review','Neither participant joined. Review attendance and decide on a refund.',{bookingId:b.id},'no-show-both:'+b.id+':'+a.id)
+  }else if(tracked&&(!expert||!mother)){
     const status=!expert?'no_show_expert':'no_show_mother';const claim=await Booking.updateOne({_id:b.id,status:{$in:['confirmed','in_progress']}},{$set:{status,...(!expert?{'payment.refundState':'pending','payment.refundFraction':1}:{})}})
     if(claim.modifiedCount&&!expert){await Mother.updateOne({user:b.mother},{$inc:{goodwillInr:200}});await refundBooking(b,1)}
   }else if(+b.endAt<=Date.now()){const result=await Booking.updateOne({_id:b.id,status:{$in:['confirmed','in_progress']}},{$set:{status:'completed'}});if(result.modifiedCount)await both(b,'session.completed','Session completed')}
@@ -72,11 +77,19 @@ export async function tickJobs() {
   }else if(!sub||Date.now()-+m.renewsAt>7*DAY){await Mother.updateOne({_id:m.id},{$set:{plan:'sanctuary',credits:0},$unset:{renewsAt:1}})}
  }
  const local=new Date(Date.now()+330*MIN)
- if([1,16].includes(local.getUTCDate()))await createPayoutBatches()
+ if([1,16].includes(local.getUTCDate())){const day=local.toISOString().slice(0,10),lock=await Job.updateOne({key:'payout-batch:'+day},{$setOnInsert:{type:'payout-batch',dueAt:new Date(),doneAt:new Date()}},{upsert:true});if(lock.upsertedCount)await createPayoutBatches()}
  for(const m of await Mother.find({deletionAt:{$lte:now}}).limit(10)){
   const upcoming=await Booking.exists({mother:m.user,status:{$in:['confirmed','in_progress','held','requested','proposed']}})
   if(upcoming)continue // Resolve bookings/refunds before erasure.
   await transaction(async session=>{
+    const threadIds=await Thread.find({mother:m.user}).distinct('_id')
+    await Message.deleteMany({$or:[{thread:{$in:threadIds}},{sender:m.user}]}).session(session)
+    await Note.deleteMany({mother:m.user}).session(session)
+    await Review.updateMany({mother:m.user},{$set:{text:''},$unset:{reportReason:1}}).session(session)
+    await Notification.deleteMany({user:m.user}).session(session)
+    await PushSubscription.deleteMany({user:m.user}).session(session)
+    await AccessLog.deleteMany({mother:m.user}).session(session)
+    await Booking.updateMany({mother:m.user},{$unset:{intakeCipher:1,'request.noteCipher':1},$set:{name:'Deleted account',email:`deleted-${m.user}@invalid.local`,notes:''}}).session(session)
     for(const model of [Journal,Task,TaskCheck,Thread,Document,Refresh])await model.deleteMany(model===Refresh?{user:m.user}:model===Document?{owner:m.user}:{mother:m.user}).session(session)
     // Retain financial and clinical records separately; pseudonymize the user identifier fields.
     await User.updateOne({_id:m.user},{$set:{name:'Deleted account',email:`deleted-${m.user}@invalid.local`,status:'deleted',profile:{},passwordHash:await User.hashPassword('deleted-'+Date.now())},$inc:{tokenVersion:1}},{session})

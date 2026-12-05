@@ -40,43 +40,10 @@ router.get('/bookings/availability', async (req, res) => {
   })
 })
 
-router.post('/bookings', requireAuth, requireRole('mother'), async (req, res) => {
-  await requireMotherBookingProfile(req.user)
-  const selected = Array.isArray(req.body.interests) ? req.body.interests.filter((x) => allowedInterests.includes(x)) : []
-  const preferredDate = new Date(req.body.preferredDate)
-  const day = dayKey(req.body.preferredDate)
-  const payload = {
-    name: clean(req.body.name), email: clean(req.body.email).toLowerCase(),
-    preferredDate, dateKey: day, timeSlot: clean(req.body.timeSlot),
-    expertKey: clean(req.body.expertId) || 'general',
-    notes: clean(req.body.notes), interests: selected,
-    expertId: clean(req.body.expertId) || null, expertName: clean(req.body.expertName) || null,
-    user: req.user?.id || null,
-  }
-  assert(payload.name.length >= 2, 'Please enter your name.')
-  assert(validEmail(payload.email), 'Please enter a valid email address.')
-  assert(day, 'Please select a valid preferred date.')
-  assert(day >= new Date().toISOString().slice(0, 10), 'Please choose today or a later date.')
-  assert(timeSlots.includes(payload.timeSlot), 'Please choose a valid time slot.')
-
-  try {
-    const booking = await Booking.create(payload)
-    sendBookingReceived(booking)
-    notifySubmission('New Garbhika consultation request', [payload.name, payload.email, day, payload.timeSlot, payload.expertName, selected.join(', '), payload.notes]).catch(() => {})
-    res.status(201).json({ id: booking.id, status: booking.status, submittedAt: booking.createdAt })
-  } catch (error) {
-    if (error?.code === 11000) {
-      error.status = 409
-      error.message = 'That time slot is already booked. Please choose another time.'
-    }
-    throw error
-  }
-})
-
 router.post('/newsletter/subscribe', async (req, res) => {
   const email = clean(req.body.email).toLowerCase()
   assert(validEmail(email), 'Please enter a valid email address.')
-  const subscriber = await Subscriber.findOneAndUpdate({ email }, { email, active: true }, { upsert: true, new: true })
+  const subscriber = await Subscriber.findOneAndUpdate({ email }, { $setOnInsert: { email, active: true } }, { upsert: true, new: true })
   res.status(201).json({ id: subscriber.id, subscribedAt: subscriber.updatedAt })
 })
 
@@ -95,7 +62,7 @@ router.get('/newsletter/unsubscribe', async (req, res) => {
 router.post('/community/join', async (req, res) => {
   const email = clean(req.body.email).toLowerCase()
   assert(validEmail(email), 'Please enter a valid email address.')
-  const member = await CommunityMember.findOneAndUpdate({ email }, { email, active: true }, { upsert: true, new: true })
+  const member = await CommunityMember.findOneAndUpdate({ email }, { $setOnInsert: { email, active: true } }, { upsert: true, new: true })
   res.status(201).json({ id: member.id, joinedAt: member.updatedAt })
 })
 

@@ -22,27 +22,13 @@ const id=value=>{assert(mongoose.isValidObjectId(value),'Invalid identifier.');r
 async function audit(req,action,target,before,after,reason){await AuditLog.create({actor:req.user.id,actorEmail:req.user.email,action,resource:'care',resourceId:String(target),details:{before,after,reason}})}
 async function eligible(expertId,motherId){assert(await Booking.exists({expert:expertId,mother:motherId,status:{$in:['confirmed','in_progress','completed']}}),'An eligible client booking is required.',403)}
 export {weeklyAdherence as adherence} from './schedules.js'
-async function planFor(motherId){const items=await Task.find({mother:motherId}).populate('expert','name'),checks=await TaskCheck.find({mother:motherId,date:{$gte:istDate(new Date(Date.now()-7*DAY))}});return {items:items.map(t=>({...t.toObject(),dueToday:scheduledOn(t,istDate()),scheduleLabel:scheduleLabel(t)})),checks,adherence:adherence(items,checks)}}
+async function planFor(motherId,expertId){const items=await Task.find({mother:motherId,...(expertId?{expert:expertId}:{})}).populate('expert','name'),checks=await TaskCheck.find({mother:motherId,date:{$gte:istDate(new Date(Date.now()-7*DAY))}});return {items:items.map(t=>({...t.toObject(),dueToday:scheduledOn(t,istDate()),scheduleLabel:scheduleLabel(t)})),checks,adherence:adherence(items,checks)}}
 router.get('/me/care-plan',...mother,async(req,res)=>res.json(await planFor(req.user.id)))
 router.get('/expert/clients/:id',...expert,async(req,res)=>{
  const motherId=id(req.params.id);await eligible(req.user.id,motherId)
  let health=null;try{health=await sharedHealth(req.user,motherId)}catch(e){if(![403,404].includes(e.status))throw e}
- const plan=await planFor(motherId)
+ const plan=await planFor(motherId,req.user.id)
  res.json({user:await User.findById(motherId).select('name email'),health,tasks:plan.items,adherence:plan.adherence,bookings:await Booking.find({expert:req.user.id,mother:motherId}).populate('service','title').select('-request.noteCipher -notes').sort({startAt:-1})})
-})
-router.post('/clients/:id/tasks/from-template',...expert,async(req,res)=>{
- const motherId=id(req.params.id);await eligible(req.user.id,motherId)
- const t=await CareTemplate.findById(id(req.body.templateId));assert(t,'Template not found.',404)
- const task=await Task.create({mother:motherId,expert:req.user.id,title:t.title,category:t.category,frequency:t.frequency,templateId:t.id,startAt:new Date()})
- await alert(motherId,'plan.updated','Care plan updated','Your expert assigned a care-plan task.');res.status(201).json({task})
-})
-router.patch('/tasks/:id',...expert,async(req,res)=>{
- const t=await Task.findOne({_id:id(req.params.id),expert:req.user.id});assert(t,'You can edit only your own tasks.',403)
- await eligible(req.user.id,t.mother)
- if(req.body.title!==undefined){assert(clean(req.body.title).length>0,'Task title is required.');t.title=clean(req.body.title).slice(0,300)}
- if(req.body.frequency!==undefined){assert(['daily','weekly','as needed','3x week'].includes(req.body.frequency),'Invalid frequency.');t.frequency=req.body.frequency}
- if(req.body.category!==undefined){assert(['Nutrition','Movement','Mind'].includes(req.body.category),'Invalid category.');t.category=req.body.category}
- await t.save();await alert(t.mother,'plan.updated','Care plan updated','Your expert updated a task.');res.json({task:t})
 })
 router.get('/bookings/:id/note',...expert,async(req,res)=>{
  const b=await Booking.findOne({_id:id(req.params.id),expert:req.user.id});assert(b,'Booking not found.',404)
@@ -72,6 +58,7 @@ router.post('/bookings/:id/refund-request',...mother,async(req,res)=>{
  const b=await Booking.findOne({_id:id(req.params.id),mother:req.user.id});assert(b,'Booking not found.',404)
  assert(['credit','paid'].includes(b.payment?.kind)&&b.payment?.captured&&!b.payment.refunded,'No refundable payment or used credit exists for this session.',409)
  assert(clean(req.body.reason).length>=3,'Provide a refund reason.')
+ assert(+new Date(b.endAt||b.createdAt)>Date.now()-30*DAY,'Refund requests must be made within 30 days of the session.',409)
  let request;try{request=await RefundRequest.create({booking:b.id,mother:req.user.id,reason:clean(req.body.reason).slice(0,1000)})}catch(e){if(e.code!==11000)throw e;assert(false,'A refund request already exists for this booking.',409)}
  for(const u of await User.find({role:{$in:['admin','superadmin']},status:'active'}))await alert(u.id,'refund.requested','Refund request received','Review the refund policy and reason.',{refundRequestId:request.id})
  res.status(201).json({request})
@@ -93,7 +80,7 @@ router.post('/admin/refund-requests/:id/decision',...admin,async(req,res)=>{
   if(req.body.status==='approved'){assert(!b.payment.refunded,'Payment already refunded.',409);await Booking.updateOne({_id:b.id},{$set:{'payment.refundFraction':fraction,'payment.refundReason':clean(req.body.reason),'payment.refundState':'pending'}},{session})}
  })
  await audit(req,'refund.'+req.body.status,r.id,{status:'pending'},{status:req.body.status,fraction},req.body.reason)
- if(req.body.status==='approved')await refundBooking(b,fraction)
+ if(req.body.status==='approved'){if(b.status==='confirmed'&&+new Date(b.startAt)>Date.now())await Booking.updateOne({_id:b.id,status:'confirmed'},{$set:{status:'cancelled_by_admin',cancel:{by:'admin',at:new Date(),reason:clean(req.body.reason)}}});await refundBooking(b,fraction);if(b.payoutId)await audit(req,'refund.after_payout',b.id,{payoutId:b.payoutId},{fraction},'Booking was already included in an expert payout; adjust manually.')}
  await alert(r.mother,'refund.decided','Refund request updated',clean(req.body.reason));res.json({ok:true})
 })
 router.get('/admin/care/overview',...admin,async(req,res)=>{
@@ -141,20 +128,21 @@ router.get('/experts',async(req,res)=>{
  // Keep approved profiles visible before setup is complete. Booking endpoints
  // still enforce active accounts, valid credentials and booking readiness.
  if(req.query.service){const eligible=await Service.find({type:req.query.service,active:true}).distinct('expert');filter.user={$in:eligible}}
- const page=Math.max(1,Number(req.query.page)||1),limit=Math.max(1,Math.min(100,Number(req.query.limit)||25)),items=[]
+ const page=Math.max(1,Number(req.query.page)||1),limit=Math.max(1,Math.min(100,Number(req.query.limit)||25)),items=[];let total=0
  if(req.query.date)assert(/^\d{4}-\d{2}-\d{2}$/.test(req.query.date)&&Number.isFinite(Date.parse(req.query.date)),'Invalid date.')
- for(const e of await Expert.find(filter).populate('user','name status').lean()){
+ const all=await Expert.find(filter).populate('user','name status').sort({createdAt:1}).lean();total=all.length
+ for(const e of all.slice((page-1)*limit,page*limit)){
   if(!e.user)continue;const services=await Service.find({expert:e.user._id,active:true}).lean();const availability=await Availability.findOne({expert:e.user._id}).lean();const readiness=bookingReadiness(e,e.user,services,availability)
   let nextAvailable=null
   const from=req.query.date||istDate(),to=req.query.date||istDate(new Date(Date.now()+7*DAY))
   for(const service of services.filter(s=>readiness.listed&&readiness.modes.instant&&(!req.query.service||s.type===req.query.service))){
-   try{const slots=await slotsFor(e.user._id,service._id,from,to,{limit:1});service.nextAvailable=slots[0]?.startAt||null;if(service.nextAvailable&&(!nextAvailable||+service.nextAvailable<+nextAvailable))nextAvailable=service.nextAvailable}catch(err){if(![400,404,409].includes(err.status))throw err}
+   try{const slots=await slotsFor(e.user._id,service._id,from,to,{limit:1});service.nextAvailable=slots[0]?.startAt||null;if(service.nextAvailable&&(!nextAvailable||+service.nextAvailable<+nextAvailable))nextAvailable=service.nextAvailable}catch(err){/* one expert's provider error must not break the directory */}
   }
   const bookable=readiness.listed
   const unavailableReasons=readiness.checks.filter(check=>!check.done).map(check=>check.label)
   items.push({_id:e._id,user:{_id:e.user._id,name:e.user.name},headline:e.headline,bio:e.bio,city:e.city,languages:e.languages,yearsExp:e.yearsExp,photoUrl:e.photoUrl,rating:e.rating,reviewCount:e.reviewCount,isCoach:e.isCoach,accepting:e.accepting===true,serviceTypes:e.serviceTypes||[],services,nextAvailable,bookable,unavailableReasons,bookingModes:readiness.modes,verification:{status:'approved'}})
  }
- res.set('Cache-Control','no-store').json({experts:items.slice((page-1)*limit,page*limit),items:items.slice((page-1)*limit,page*limit),page,limit,total:items.length,paymentRequired:Boolean(process.env.RAZORPAY_KEY_ID&&process.env.RAZORPAY_KEY_SECRET)})
+ res.set('Cache-Control','no-store').json({experts:items,items,page,limit,total,paymentRequired:Boolean(process.env.RAZORPAY_KEY_ID&&process.env.RAZORPAY_KEY_SECRET)})
 })
 router.get('/community/posts',...mother,async(req,res)=>{
  const page=Math.max(1,Number(req.query.page)||1),limit=25

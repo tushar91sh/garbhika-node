@@ -53,7 +53,7 @@ try {
   const passwordHash=await User.hashPassword(password)
   const seededCustomers=[]
   for(const [index,[first,last]] of customers.entries()){
-    const user=await User.create({name:`${first} ${last}`,email:`${first.toLowerCase()}@garbhika.com`,passwordHash,role:'mother',status:'active',emailVerified:true,verificationMethod:'development',termsAcceptedAt:new Date(),termsVersion:'demo',profile:{stage:index%2?'pregnant':'ttc',language:'en',services:[],completed:true}})
+    const user=await User.create({name:`${first} ${last}`,email:`${first.toLowerCase()}@garbhika.com`,passwordHash,role:'mother',status:'active',emailVerified:true,verificationMethod:'admin',termsAcceptedAt:new Date(),termsVersion:'demo',profile:{stage:index%2?'Pregnant':'Planning pregnancy',language:'English',services:[],completed:true}})
     const mother=await Mother.create({user:user.id,stage:index%2?'pregnant':'ttc',language:'English',plan:'village',credits:4,consents:{terms:true,privacy:true,shareMedical:false,whatsapp:false}})
     seededCustomers.push({user,mother})
   }
@@ -61,7 +61,7 @@ try {
   const seededExperts=[]
   for(const [index,expertData] of experts.entries()){
     const approved=index<7, selected=expertData.services
-    const user=await User.create({name:`${expertData.first} ${expertData.last}`,email:`${expertData.first.toLowerCase()}@garbhika.com`,passwordHash,role:'expert',status:approved?'active':'pending',emailVerified:true,verificationMethod:'development',termsAcceptedAt:new Date(),termsVersion:'demo'})
+    const user=await User.create({name:`${expertData.first} ${expertData.last}`,email:`${expertData.first.toLowerCase()}@garbhika.com`,passwordHash,role:'expert',status:approved?'active':'pending',emailVerified:true,verificationMethod:'admin',termsAcceptedAt:new Date(),termsVersion:'demo'})
     const documents=approved?[
       {kind:'identity',name:'Demo identity record (placeholder)',status:'verified',submittedAt:new Date(),verifiedAt:new Date(),reviewReason:'Demo seed verification record.'},
       {kind:'degree',name:'Demo degree record (placeholder)',status:'verified',submittedAt:new Date(),verifiedAt:new Date(),reviewReason:'Demo seed verification record.'},

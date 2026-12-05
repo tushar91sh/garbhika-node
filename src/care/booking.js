@@ -38,6 +38,7 @@ export async function both(booking,type,title) {
   await Promise.all([alert(booking.mother,type,title,'Check your sessions for details.',{bookingId:booking.id}),alert(booking.expert,type,title,'Check your dashboard for details.',{bookingId:booking.id})])
 }
 const minutes=s=>Number(s.slice(0,2))*60+Number(s.slice(3))
+export async function peekAvailability(id) {const existing=await Availability.findOne({expert:id});if(existing)return existing;const defaults=(await Settings.findOne({key:'bookingDefaults'}))?.value||{};return new Availability({expert:id,...defaults})}
 export async function availabilityFor(id) {const defaults=(await Settings.findOne({key:'bookingDefaults'}))?.value||{};return await Availability.findOneAndUpdate({expert:id},{$setOnInsert:{expert:id,...defaults}},{new:true,upsert:true,setDefaultsOnInsert:true})}
 export async function checkSlot(service,start,session,{ignoreId,now=Date.now(),reschedule=false}={}) {
   const options=session?{session}:{}
@@ -62,11 +63,11 @@ export async function checkSlot(service,start,session,{ignoreId,now=Date.now(),r
 export async function slotsFor(expertId,serviceId,from,to,{limit=Infinity,forRequest=false}={}) {
   const service=await Service.findOne({_id:serviceId,expert:expertId,active:true});assert(service,'Service not found.',404)
   assert(validDate(from)&&validDate(to)&&to>=from&&+new Date(to)-+new Date(from)<=31*DAY,'Choose a date range of up to 31 days.')
-  const a=await availabilityFor(expertId);if(forRequest?!a.allowRequests:!a.allowInstant)return []
+  const a=await peekAvailability(expertId);if(forRequest?!a.allowRequests:!a.allowInstant)return []
   const result=[]
   for(let date=+new Date(from);date<=+new Date(to);date+=DAY){const day=new Date(date).toISOString().slice(0,10),dow=new Date(date).getUTCDay(),ov=a.overrides.filter(x=>x.date===day),blocks=ov.length?ov.filter(x=>!x.closed):a.weekly.filter(x=>x.dow===dow)
     for(const block of blocks)for(let m=minutes(block.start);m+service.durationMin<=minutes(block.end);m+=service.durationMin+a.bufferMin){const start=new Date(`${day}T${String(Math.floor(m/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}:00+05:30`)
-      try{const slot=await checkSlot(service,start);result.push({startAt:slot.startAt,endAt:slot.endAt});if(result.length>=limit)return result}catch(e){if(e.status!==400&&e.status!==409)throw e}
+      try{const slot=await checkSlot(service,start);result.push({startAt:slot.startAt,endAt:slot.endAt});if(result.length>=limit)return result}catch(e){if(![400,409,502,503].includes(e.status))throw e}
     }
   }return result
 }
@@ -83,14 +84,22 @@ export async function createBooking(user,input,{welcome=false,createdBy=null}={}
   const a=await availabilityFor(service.expert);assert(input.mode==='instant'?a.allowInstant:a.allowRequests,'This booking mode is disabled.')
   if(input.mode==='request')assert(validDate(input.date)&&input.date>=istDate()&&+new Date(input.date)<=Date.now()+a.windowDays*DAY&&['morning','afternoon','evening'].includes(input.window),'Choose a valid request date and window.')
   if(input.paymentKind==='credit')assert(m.credits>0,'No membership credits are available.')
+  let spent=null
   const booking=await transaction(async session=>{
-    await Expert.updateOne({_id:expert.id},{$inc:{lockVersion:1}},{session})
+    // Optimistic per-expert claim: a concurrent booking for the same expert loses and is asked to retry.
+    assert((await Expert.updateOne({_id:expert.id,lockVersion:expert.lockVersion||0},{$inc:{lockVersion:1}},{session})).modifiedCount,'Another booking for this expert was just made. Please try again.',409)
     let slot={dateKey:input.date,timeSlot:'request-'+new mongoose.Types.ObjectId(),startAt:undefined,endAt:undefined}
-    if(input.mode==='instant')slot=await checkSlot(service,input.startAt,session)
+    if(input.mode==='instant'){await Booking.updateMany({expert:service.expert,status:'held',holdUntil:{$lte:new Date()}},{$set:{status:'expired','payment.refundFraction':1,'payment.refundState':'pending'}});slot=await checkSlot(service,input.startAt,session)}
     const instantCredit=input.mode==='instant'&&input.paymentKind==='credit',instantFree=welcome&&input.paymentKind==='welcome'
-    if(instantFree)assert((await Mother.updateOne({_id:m.id,welcomeUsedAt:null},{$set:{welcomeUsedAt:new Date()}},{session})).modifiedCount,'Your free welcome call has already been used.',409)
-    if(instantCredit)assert((await Mother.updateOne({_id:m.id,credits:{$gt:0}},{$inc:{credits:-1}},{session})).modifiedCount,'No credits are available.',409)
-    const [b]=await Booking.create([{mother:user.id,user:user.id,expert:service.expert,service:service.id,mode:input.mode,name:user.name,email:user.email,intakeCipher:encrypt(String(input.reason).trim().slice(0,500)),createdBy:createdBy||undefined,termsAcceptedAt:new Date(),cancellationPolicyVersion:'2026-11-28',expertKey:String(service.expert),expertId:String(service.expert),expertName:(await User.findById(service.expert).session(session))?.name,preferredDate:slot.startAt||new Date(input.date+'T12:00:00+05:30'),...Object.fromEntries(Object.entries(slot).filter(([k])=>k!=='expert'&&k!=='a')),durationMin:service.durationMin,status:input.mode==='request'?'requested':instantCredit||instantFree||paymentBypassed?'confirmed':'held',holdUntil:input.mode==='instant'&&!instantCredit&&!instantFree&&!paymentBypassed?new Date(Date.now()+10*MIN):undefined,request:input.mode==='request'?{date:input.date,window:input.window,noteCipher:encrypt(String(input.note||'').slice(0,3000)),expiresAt:new Date(Date.now()+DAY)}:undefined,payment:{kind:paymentBypassed?'bypass':input.paymentKind,amount:instantFree||paymentBypassed?0:service.priceInr,status:paymentBypassed?'not_required':instantFree?'welcome':instantCredit?'credit_used':'pending',creditUsed:instantCredit,captured:instantCredit||instantFree}}],{session});return b
+    if(instantFree){assert((await Mother.updateOne({_id:m.id,welcomeUsedAt:null},{$set:{welcomeUsedAt:new Date()}},{session})).modifiedCount,'Your free welcome call has already been used.',409);spent='welcome'}
+    if(instantCredit){assert((await Mother.updateOne({_id:m.id,credits:{$gt:0}},{$inc:{credits:-1}},{session})).modifiedCount,'No credits are available.',409);spent='credit'}
+    let b;try{[b]=await Booking.create([{mother:user.id,user:user.id,expert:service.expert,service:service.id,mode:input.mode,name:user.name,email:user.email,intakeCipher:encrypt(String(input.reason).trim().slice(0,500)),createdBy:createdBy||undefined,termsAcceptedAt:new Date(),cancellationPolicyVersion:'2026-11-28',expertKey:String(service.expert),expertId:String(service.expert),expertName:(await User.findById(service.expert).session(session))?.name,preferredDate:slot.startAt||new Date(input.date+'T12:00:00+05:30'),...Object.fromEntries(Object.entries(slot).filter(([k])=>k!=='expert'&&k!=='a')),durationMin:service.durationMin,status:input.mode==='request'?'requested':instantCredit||instantFree||paymentBypassed?'confirmed':'held',holdUntil:input.mode==='instant'&&!instantCredit&&!instantFree&&!paymentBypassed?new Date(Date.now()+10*MIN):undefined,request:input.mode==='request'?{date:input.date,window:input.window,noteCipher:encrypt(String(input.note||'').slice(0,3000)),expiresAt:new Date(Date.now()+DAY)}:undefined,payment:{kind:paymentBypassed?'bypass':input.paymentKind,amount:instantFree||paymentBypassed?0:service.priceInr,status:paymentBypassed?'not_required':instantFree?'welcome':instantCredit?'credit_used':'pending',creditUsed:instantCredit,captured:instantCredit||instantFree}}],{session})}catch(e){
+      // No multi-document transactions: give back anything spent before the booking was stored.
+      if(spent==='credit')await Mother.updateOne({_id:m.id},{$inc:{credits:1}})
+      if(spent==='welcome')await Mother.updateOne({_id:m.id},{$unset:{welcomeUsedAt:1}})
+      if(e.code===11000)throw Object.assign(new Error('That time was just taken. Please choose another.'),{status:409})
+      throw e}
+    return b
   })
   if(input.paymentKind==='paid'&&!paymentBypassed){
     try{
@@ -108,7 +117,7 @@ export async function onConfirmed(b) {
   if(process.env.DAILY_API_KEY)try{await (await import('./integrations.js')).roomFor(b)}catch(e){await Job.updateOne({key:'room:'+b.id},{$setOnInsert:{type:'room',payload:{bookingId:b.id},dueAt:new Date()}},{upsert:true})}
   await Thread.updateOne({mother:b.mother,expert:b.expert},{$max:{closesAt:new Date(+b.endAt+30*DAY)}},{upsert:true})
   await both(b,'booking.confirmed','Session confirmed')
-  for(const offset of [24*HOUR,15*MIN])await Job.updateOne({key:`reminder:${b.id}:${offset}`},{$set:{type:'reminder',payload:{bookingId:b.id},dueAt:new Date(+b.startAt-offset)},$unset:{doneAt:1,lockedUntil:1,lastError:1},$setOnInsert:{attempts:0}},{upsert:true})
+  for(const offset of [24*HOUR,15*MIN])if(+b.startAt-offset>Date.now())await Job.updateOne({key:`reminder:${b.id}:${offset}`},{$set:{type:'reminder',payload:{bookingId:b.id},dueAt:new Date(+b.startAt-offset)},$unset:{doneAt:1,lockedUntil:1,lastError:1},$setOnInsert:{attempts:0}},{upsert:true})
 }
 export async function confirmRequest(b,startAt) {
   const service=await Service.findById(b.service);assert(service,'Service unavailable.',409)
@@ -146,7 +155,7 @@ export async function refundBooking(b,fraction) {
   if(b.payment.kind==='credit') {
     await transaction(async session=>{
       const claim=await Booking.updateOne({_id:b.id,'payment.refunded':{$ne:true}},{$set:{'payment.refunded':true,'payment.refundState':'processed'}},{session})
-      if(claim.modifiedCount && b.payment.creditUsed && fraction===1)await Mother.updateOne({user:b.mother},{$inc:{credits:1}},{session})
+      if(claim.modifiedCount && b.payment.creditUsed && fraction>=0.5)await Mother.updateOne({user:b.mother},{$inc:{credits:1}},{session})
     })
   } else if(b.payment.captured && b.payment.paymentId) {
     if(!String(b.payment.paymentId).startsWith('mock_'))await razor(`/payments/${b.payment.paymentId}/refund`,{amount:Math.round(b.payment.amount*fraction*100),notes:{bookingId:b.id}},'POST','refund_'+b.id)

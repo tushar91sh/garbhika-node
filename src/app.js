@@ -26,7 +26,9 @@ morgan.token('id', (req) => req.id)
 
 export function createApp() {
   const app = express()
-  app.set('trust proxy', 1)
+  // Number of reverse proxies in front of the API (Render/Heroku = 1; Cloudflare + host = 2).
+  const hops = Number(process.env.TRUST_PROXY ?? 1)
+  app.set('trust proxy', Number.isFinite(hops) ? hops : 1)
   const origins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean)
   app.use(requestId)
   app.use(helmet())
@@ -38,6 +40,13 @@ export function createApp() {
   app.use(morgan(process.env.NODE_ENV === 'production' ? ':id :remote-addr :method :url :status :res[content-length] - :response-time ms' : 'dev'))
   app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 900, standardHeaders: 'draft-8', legacyHeaders: false }))
   // Background account synchronization is a read; keep the strict quota for login/OTP mutations.
+  const strict = (limit, windowMs = 60 * 60 * 1000) => rateLimit({ windowMs, limit, standardHeaders: 'draft-8', legacyHeaders: false })
+  app.post('/api/inquiries', strict(10))
+  app.post(['/api/newsletter/subscribe', '/api/community/join'], strict(20))
+  app.post('/api/auth/forgot-password', strict(8))
+  app.post('/api/auth/admin/login', strict(10, 15 * 60 * 1000))
+  app.post('/api/care/documents', strict(60))
+  app.get('/api/experts/:id/slots', strict(300, 15 * 60 * 1000))
   app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, skip: req => req.method === 'GET' && req.path === '/me' }), authRoutes)
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'garbhika-api' }))
   app.use('/api',documentRoutes)

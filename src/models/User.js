@@ -19,7 +19,7 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, enum: ['user', 'mother', 'expert', 'admin', 'superadmin'], default: 'mother' },
     status: { type: String, enum: ['active','pending','suspended','deleted'], default: 'active' },
-    lastLoginAt: Date, interfaceLanguage:{type:String,default:'en'},
+    lastLoginAt: Date, interfaceLanguage:{type:String,default:null},
     notificationChannels: {email:{type:Boolean,default:true},inapp:{type:Boolean,default:true},push:{type:Boolean,default:false},whatsapp:{type:Boolean,default:false}}, notificationPhone:String,
     adminUsername: { type: String, default: null },
     envManagedAdmin: { type: Boolean, default: false },

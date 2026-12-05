@@ -27,11 +27,13 @@ export async function groupPayment(payment) {
 router.post('/groups/:id/register',requireAuth,requireRole('mother'),async(req,res)=>{
  await requireMotherBookingProfile(req.user)
  const reg=await transaction(async session=>{
-  const g=await Group.findOneAndUpdate({_id:req.params.id,status:'live',startAt:{$gt:new Date()}},{$inc:{lockVersion:1}},{new:true,session});assert(g,'Session not found.',404)
+  const g=await Group.findOne({_id:req.params.id,status:'live',startAt:{$gt:new Date()}}).session(session||null);assert(g,'Session not found.',404)
   const exists=await GroupRegistration.findOne({group:g.id,mother:req.user.id}).session(session)
   assert(!exists||['expired','refunded'].includes(exists.status)||exists.status==='held'&&+exists.holdUntil<Date.now(),'Already registered or payment is pending.',409)
   const held=await GroupRegistration.countDocuments({group:g.id,status:'held',holdUntil:{$gt:new Date()}}).session(session)
   assert(g.registrations.length+held<g.capacity,'Session is full.',409)
+  // Optimistic claim: if another registration landed after we read the group, ask the caller to retry instead of overselling.
+  assert((await Group.updateOne({_id:g.id,lockVersion:g.lockVersion||0},{$inc:{lockVersion:1}},{session})).modifiedCount,'The session just changed. Please try again.',409)
   const membership=await Mother.findOne({user:req.user.id}).session(session)
   const amount=membership?.plan&&membership.plan!=='sanctuary'?0:g.priceInr||0,fields={group:g.id,mother:req.user.id,amount,status:amount?'held':'confirmed',holdUntil:new Date(Date.now()+10*MIN)}
   let registration

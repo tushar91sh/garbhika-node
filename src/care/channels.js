@@ -13,7 +13,7 @@ router.put('/me/notification-preferences',requireAuth,async(req,res)=>{
 })
 router.post('/me/push-subscriptions',requireAuth,async(req,res)=>{
  const b=req.body;let url;try{url=new URL(b.endpoint)}catch{}
- assert(url?.protocol==='https:'&&['fcm.googleapis.com','updates.push.services.mozilla.com','web.push.apple.com'].includes(url.hostname)&&!url.username&&!url.password,'Unsupported push endpoint.')
+ assert(url?.protocol==='https:'&&(['fcm.googleapis.com','updates.push.services.mozilla.com','web.push.apple.com'].includes(url.hostname)||url.hostname.endsWith('.notify.windows.com'))&&!url.username&&!url.password,'Unsupported push endpoint.')
  assert(typeof b.keys?.p256dh==='string'&&b.keys.p256dh.length<200&&typeof b.keys?.auth==='string'&&b.keys.auth.length<100,'Invalid push encryption keys.')
  await PushSubscription.updateOne({endpoint:b.endpoint},{$set:{user:req.user.id,keys:b.keys}},{upsert:true});res.json({ok:true})
 })
@@ -21,7 +21,7 @@ export async function sendOtherChannels(n,user) {
  const mother=await Mother.findOne({user:user.id}),m=mother||{channels:user.notificationChannels,notificationPhone:user.notificationPhone,consents:{whatsapp:user.notificationChannels?.whatsapp===true}}
  if(m?.channels?.push&&process.env.VAPID_PUBLIC_KEY&&process.env.VAPID_PRIVATE_KEY){
   const webpush=(await import('web-push')).default;webpush.setVapidDetails(process.env.VAPID_SUBJECT||'mailto:support@garbhika.com',process.env.VAPID_PUBLIC_KEY,process.env.VAPID_PRIVATE_KEY)
-  for(const s of await PushSubscription.find({user:user.id}))try{await webpush.sendNotification({endpoint:s.endpoint,keys:s.keys},JSON.stringify({title:n.title,body:'Open Garbhika for details.',url:'/dashboard'}))}catch(e){if([404,410].includes(e.statusCode))await PushSubscription.deleteOne({_id:s.id});else throw e}
+  for(const s of await PushSubscription.find({user:user.id}))try{await webpush.sendNotification({endpoint:s.endpoint,keys:s.keys},JSON.stringify({title:n.title,body:'Open Garbhika for details.',url:'/dashboard'}))}catch(e){if([404,410].includes(e.statusCode))await PushSubscription.deleteOne({_id:s.id});else console.warn('Push delivery failed:',e.statusCode||e.message)}
  }
  if(m?.channels?.whatsapp&&m.consents?.whatsapp&&m.notificationPhone&&process.env.WHATSAPP_ACCESS_TOKEN){
   const template=process.env.WHATSAPP_NOTIFICATION_TEMPLATE;assert(template&&process.env.WHATSAPP_PHONE_NUMBER_ID,'Configure an approved WhatsApp template and phone number ID.',503)

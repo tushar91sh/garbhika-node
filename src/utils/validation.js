@@ -46,7 +46,7 @@ export function safeUser(user) {
     name: user.name,
     email: user.email,
     role: user.role,
-    interfaceLanguage:user.interfaceLanguage||'en',
+    interfaceLanguage:user.interfaceLanguage||null,
     status: user.status || 'active',
     createdAt: user.createdAt,
     emailVerified: user.emailVerified,

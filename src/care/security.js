@@ -17,6 +17,7 @@ export function encrypt(value) {
 }
 export function decrypt(value, fallback = null) {
   if (!value) return fallback
+  if (typeof value!=='string'||value.split('.').length!==3) throw Object.assign(new Error('Stored data could not be read.'),{status:500})
   const [iv,tag,data]=value.split('.').map(x=>Buffer.from(x,'base64'))
   const cipher=createDecipheriv('aes-256-gcm',key(),iv);cipher.setAuthTag(tag)
   return JSON.parse(Buffer.concat([cipher.update(data),cipher.final()]).toString('utf8'))
@@ -26,7 +27,9 @@ export function validSignature(body, signature, secret) {
   if (!secret || typeof signature !== 'string' || !/^[a-f0-9]{64}$/i.test(signature)) return false
   return timingSafeEqual(createHmac('sha256',secret).update(body).digest(),Buffer.from(signature,'hex'))
 }
-const cookieOptions=()=>`Path=/api/auth; HttpOnly; SameSite=Lax; ${process.env.NODE_ENV==='production'?'Secure; ':''}`
+// COOKIE_SAMESITE=none is required when the frontend and API live on different sites (it forces Secure).
+const sameSite=()=>{const v=String(process.env.COOKIE_SAMESITE||'lax').toLowerCase();return ['lax','strict','none'].includes(v)?v:'lax'}
+const cookieOptions=()=>`Path=/api/auth; HttpOnly; SameSite=${sameSite()[0].toUpperCase()+sameSite().slice(1)}; ${process.env.NODE_ENV==='production'||sameSite()==='none'?'Secure; ':''}`
 export async function issueSession(user,res) {
   const account=await sessionUser(user)
   const token=randomBytes(40).toString('hex')

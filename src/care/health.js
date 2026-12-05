@@ -19,7 +19,7 @@ export async function sharedHealth(actor,motherId) {
 export async function notesFor(actor,motherId) {
  const own=actor.id===String(motherId)
  if(!own)assert(actor.role==='expert'&&await Booking.exists({expert:actor.id,mother:motherId,status:{$in:['confirmed','in_progress','completed']}}),'No eligible booking with this mother.',403)
- const notes=await Note.find({mother:motherId,...(own?{status:'published'}:{})}).select(own?'':' +privateCipher').sort({createdAt:-1}).limit(100)
+ const notes=await Note.find({mother:motherId,...(own?{status:'published'}:{expert:actor.id})}).select(own?'':' +privateCipher').sort({createdAt:-1}).limit(100)
  await AccessLog.create({actor:actor.id,mother:motherId,resource:'note'})
  return notes.map(n=>({...n.toObject(),privateNotes:own?undefined:decrypt(n.privateCipher,''),privateCipher:undefined,versions:undefined}))
 }

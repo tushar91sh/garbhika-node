@@ -79,27 +79,4 @@ router.get('/bookings', async (req, res) => {
   res.json({ bookings })
 })
 
-router.patch('/bookings/:id/cancel', async (req, res) => {
-  assert(isValidId(req.params.id), 'Invalid identifier.')
-  const booking = await Booking.findOne({
-    _id: req.params.id,
-    user: req.user.id,
-  })
-  if (!booking) return res.status(404).json({ message: 'Booking not found.' })
-  assert(
-    ['requested', 'confirmed'].includes(booking.status),
-    'This booking can no longer be cancelled.',
-  )
-  booking.status = 'cancelled'
-  await booking.save()
-  await recordAudit({
-    actor: req.user,
-    action: 'booking.cancel_by_customer',
-    resource: 'bookings',
-    resourceId: booking.id,
-  })
-  sendBookingStatus(booking)
-  res.json({ booking })
-})
-
 export default router

@@ -58,6 +58,7 @@ export async function mockPayment(b) {
 }
 export async function createSubscription(user,plan) {
  assert(['village','premium'].includes(plan),'Choose a paid membership.')
+ await Subscription.updateMany({mother:user.id,status:'created',createdAt:{$lt:new Date(Date.now()-3600000)}},{$set:{status:'expired'}})
  assert(!await Subscription.exists({mother:user.id,status:{$in:['active','created','authenticated']}}),'Manage or cancel your current membership first.',409)
  if(paymentMock()){
    const end=new Date(Date.now()+30*DAY)

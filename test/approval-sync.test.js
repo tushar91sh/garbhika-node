@@ -30,13 +30,13 @@ test('approval reaches expert existing session; customer visibility follows serv
  const expert={id:'100000000000000000000002',_id:'100000000000000000000002',name:'Test Expert',email:'expert@example.test',role:'expert',status:'pending',emailVerified:false,tokenVersion:0,profile:{}}
  const e={...profile(),id:'200000000000000000000001',_id:'200000000000000000000001',user:expert.id,headline:'Prenatal expert',bank:{account:'private'},registration:'private'}
  e.verification.status='pending';e.verification.checks=[false,false,false,false,false]
- e.verification.toObject=function(){return {...this}};e.toObject=()=>({...e});e.save=async()=>e
+ e.markModified=()=>{};e.verification.toObject=function(){return {...this}};e.toObject=()=>({...e});e.save=async()=>e
  let services=[]
  t.mock.method(User,'find',()=>({distinct:async()=>[expert.id]}))
  t.mock.method(User,'findById',async id=>String(id)===admin.id?admin:expert)
- t.mock.method(User,'updateOne',async(_q,change)=>{Object.assign(expert,change.$set);return {modifiedCount:1}})
+ t.mock.method(User,'updateOne',async(_q,change)=>{Object.assign(expert,change.$set);return {modifiedCount:1,matchedCount:1}})
  t.mock.method(Expert,'findById',async()=>e);t.mock.method(Expert,'findOne',async()=>e)
- t.mock.method(Expert,'find',()=>({populate:()=>({lean:async()=>[{...e,user:expert}]})}))
+ t.mock.method(Expert,'find',()=>({populate:()=>({sort:()=>({lean:async()=>[{...e,user:expert}]})})}))
  const query=data=>({then:(ok,bad)=>Promise.resolve(data).then(ok,bad),lean:async()=>data})
  t.mock.method(Service,'find',()=>query(services));t.mock.method(Availability,'findOne',()=>query({...hours,allowInstant:false}))
  t.mock.method(AuditLog,'create',async()=>({}));t.mock.method(Notification,'create',async()=>({id:'notice'}));t.mock.method(Job,'updateOne',async()=>({}))
@@ -50,11 +50,11 @@ test('approval reaches expert existing session; customer visibility follows serv
  for(let i=0;i<31;i++)assert.equal((await get('/auth/me')).status,200)
  assert.equal((await get('/expert/profile')).body.profile.verification.status,'approved')
  let ready=await get('/expert/profile/booking-readiness');assert.equal(ready.body.approved,true);assert.equal(ready.body.listed,false)
- assert.equal((await request(app).get('/api/experts')).body.items.length,0)
- services=[{...service,_id:'300000000000000000000001',expert:expert.id}]
+ {const d=(await request(app).get('/api/experts')).body.items;assert.equal(d.length,1);assert.equal(d[0].bookable,false)}
+ services=[{...service,_id:'300000000000000000000001',expert:expert.id}];e.accepting=true // approval pauses bookings until the expert switches them on
  ready=await get('/expert/profile/booking-readiness');assert.equal(ready.body.listed,true)
  const directory=await request(app).get('/api/experts');assert.equal(directory.body.items.length,1)
  assert.equal(directory.body.items[0].bank,undefined);assert.equal(directory.body.items[0].registration,undefined)
  assert.deepEqual(directory.body.items[0].bookingModes,{instant:false,request:true})
- e.accepting=false;assert.equal((await request(app).get('/api/experts')).body.items.length,0)
+ e.accepting=false;{const d=(await request(app).get('/api/experts')).body.items;assert.equal(d.length,1);assert.equal(d[0].bookable,false)}
 })

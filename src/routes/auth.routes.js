@@ -1,9 +1,9 @@
 import { Router } from 'express'
-import { issueSession, rotateSession, clearCookie } from '../care/security.js'
+import { issueSession, rotateSession, clearCookie, hash } from '../care/security.js'
 import { Refresh } from '../care/models.js'
 import { sessionUser } from '../care/mother-profile.js'
 import User from '../models/User.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuth, resolveUser } from '../middleware/auth.js'
 import {
   assert,
   clean,
@@ -230,9 +230,17 @@ router.post('/refresh', async (req,res) => {
 router.get('/me', requireAuth, async (req, res) =>
   res.set('Cache-Control', 'no-store').json({ user: await sessionUser(req.user) }),
 )
-router.post('/logout', requireAuth, async (req, res) => {
-  await User.updateOne({ _id: req.user.id }, { $inc: { tokenVersion: 1 } })
-  await Refresh.deleteMany({user:req.user.id})
+router.post('/logout', async (req, res) => {
+  let userId = (await resolveUser(req).catch(() => null))?.id
+  if (!userId) {
+    const raw = (req.headers.cookie || '').split(';').map((s) => s.trim()).find((s) => s.startsWith('garbhika_refresh='))?.split('=')[1]
+    const session = raw && /^[a-f0-9]{80}$/.test(raw) ? await Refresh.findOne({ hash: hash(raw) }) : null
+    userId = session?.user
+  }
+  if (userId) {
+    await User.updateOne({ _id: userId }, { $inc: { tokenVersion: 1 } })
+    await Refresh.deleteMany({ user: userId })
+  }
   clearCookie(res)
   res.json({ message: 'Signed out on all devices.' })
 })
