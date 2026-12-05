@@ -11,6 +11,7 @@ import AuditLog from '../models/AuditLog.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 import { assert, clean } from '../utils/validation.js'
 import { Mother, Expert, Service, Availability, Note, Task, TaskCheck, Journal, LiveNote, RefundRequest, CareTemplate, Settings, Payout, Thread, Group, AccessLog, CommunityPost } from './models.js'
+import { requireMotherBookingProfile } from './mother-profile.js'
 import { alert, slotsFor, refundBooking, transaction, motherFor, createBooking } from './booking.js'
 import { cancellationPolicy, DAY, MIN, istDate, plans, redFlags } from './policy.js'
 import { encrypt, decrypt } from './security.js'
@@ -173,7 +174,7 @@ router.get('/me/welcome-call',...mother,async(req,res)=>{
  res.json({used:!!m.welcomeUsedAt,coachId:m.coach,service,available:!!service})
 })
 router.post('/me/welcome-call',...mother,async(req,res)=>{
- const m=await motherFor(req.user);assert(m.coach&&!m.welcomeUsedAt,'A welcome call is unavailable or already used.',409)
+ const m=await requireMotherBookingProfile(req.user);assert(m.coach&&!m.welcomeUsedAt,'A welcome call is unavailable or already used.',409)
  const service=await Service.findOne({expert:m.coach,type:'guidance',active:true});assert(service,'Your coach must publish a guidance service first.',409)
  const booking=await createBooking(req.user,{serviceId:service.id,mode:'instant',paymentKind:'welcome',startAt:req.body.startAt,reason:'Welcome consultation',acceptedTerms:true},{welcome:true})
  res.status(201).json({booking})

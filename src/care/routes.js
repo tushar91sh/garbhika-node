@@ -78,7 +78,7 @@ router.put('/me/care-profile',...mother,async(req,res)=>{
  if(!m.coach){const coach=await Expert.findOne({isCoach:true,'verification.status':'approved'});m.coach=coach?.user}
  await m.save();req.user.profile={...req.user.profile.toObject(),stage:b.stage==='pregnant'?'Pregnant':b.stage==='postpartum'?'Postpartum':'Planning pregnancy',dueDate:b.dueDate||'',services:m.interests,language:m.language,completed:true};await req.user.save()
  if(m.coach)await Thread.updateOne({mother:req.user.id,expert:m.coach},{$max:{closesAt:new Date(Date.now()+365*DAY)}},{upsert:true})
- res.json({profile:m,user:safeUser(req.user)})
+ res.json({profile:m,user:{...safeUser(req.user),bookingProfileComplete:true}})
 })
 router.get('/me/export',...mother,async(req,res)=>{
  const m=await motherFor(req.user),full=await Mother.findById(m.id).select('+medicalCipher');res.json({user:safeUser(req.user),profile:{...m.toObject(),medical:decrypt(full.medicalCipher,{})},bookings:await Booking.find({mother:req.user.id}),journal:(await Journal.find({mother:req.user.id}).select('+noteCipher')).map(j=>({...j.toObject(),note:decrypt(j.noteCipher,''),noteCipher:undefined})),notes:await notesFor(req.user,req.user.id)})

@@ -1,13 +1,13 @@
 import { Router } from 'express'
 import { issueSession, rotateSession, clearCookie } from '../care/security.js'
 import { Refresh } from '../care/models.js'
+import { sessionUser } from '../care/mother-profile.js'
 import User from '../models/User.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
   assert,
   clean,
   passwordOk,
-  safeUser,
   validEmail,
 } from '../utils/validation.js'
 import { createResetToken, sha256 } from '../services/tokens.js'
@@ -227,8 +227,8 @@ router.post('/refresh', async (req,res) => {
  assert(!origin||allowed.includes(origin),'Origin not allowed.',403)
  res.json(await rotateSession(req,res))
 })
-router.get('/me', requireAuth, (req, res) =>
-  res.set('Cache-Control', 'no-store').json({ user: safeUser(req.user) }),
+router.get('/me', requireAuth, async (req, res) =>
+  res.set('Cache-Control', 'no-store').json({ user: await sessionUser(req.user) }),
 )
 router.post('/logout', requireAuth, async (req, res) => {
   await User.updateOne({ _id: req.user.id }, { $inc: { tokenVersion: 1 } })

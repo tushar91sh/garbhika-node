@@ -1,8 +1,9 @@
+import { requireMotherBookingProfile } from './mother-profile.js'
 import { Router } from 'express'
 import { Group,GroupRegistration,Mother } from './models.js'
 import { requireAuth,requireRole } from '../middleware/auth.js'
 import { assert } from '../utils/validation.js'
-import { motherFor,transaction,alert } from './booking.js'
+import { transaction,alert } from './booking.js'
 import { paymentMock,razor,daily } from './integrations.js'
 import { MIN } from './policy.js'
 const router=Router()
@@ -24,7 +25,7 @@ export async function groupPayment(payment) {
  await alert(reg.mother,'group.confirmed','Group session confirmed',g.title,{groupId:g.id},'group-confirmed:'+reg.id);return true
 }
 router.post('/groups/:id/register',requireAuth,requireRole('mother'),async(req,res)=>{
- await motherFor(req.user)
+ await requireMotherBookingProfile(req.user)
  const reg=await transaction(async session=>{
   const g=await Group.findOneAndUpdate({_id:req.params.id,status:'live',startAt:{$gt:new Date()}},{$inc:{lockVersion:1}},{new:true,session});assert(g,'Session not found.',404)
   const exists=await GroupRegistration.findOne({group:g.id,mother:req.user.id}).session(session)

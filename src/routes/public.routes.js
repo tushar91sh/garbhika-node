@@ -3,7 +3,8 @@ import Inquiry, { subjects } from '../models/Inquiry.js'
 import Booking, { interests as allowedInterests, timeSlots, activeStatuses } from '../models/Booking.js'
 import Subscriber from '../models/Subscriber.js'
 import CommunityMember from '../models/CommunityMember.js'
-import { optionalAuth } from '../middleware/auth.js'
+import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireMotherBookingProfile } from '../care/mother-profile.js'
 import { assert, clean, dayKey, validEmail } from '../utils/validation.js'
 import { notifySubmission } from '../services/email.js'
 import { sendBookingReceived } from '../services/bookingMail.js'
@@ -39,7 +40,8 @@ router.get('/bookings/availability', async (req, res) => {
   })
 })
 
-router.post('/bookings', optionalAuth, async (req, res) => {
+router.post('/bookings', requireAuth, requireRole('mother'), async (req, res) => {
+  await requireMotherBookingProfile(req.user)
   const selected = Array.isArray(req.body.interests) ? req.body.interests.filter((x) => allowedInterests.includes(x)) : []
   const preferredDate = new Date(req.body.preferredDate)
   const day = dayKey(req.body.preferredDate)

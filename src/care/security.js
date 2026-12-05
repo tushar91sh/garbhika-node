@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual, createHmac } from 'node:crypto'
 import jwt from 'jsonwebtoken'
 import { Refresh } from './models.js'
-import { safeUser, assert } from '../utils/validation.js'
+import { assert } from '../utils/validation.js'
+import { sessionUser } from './mother-profile.js'
 import User from '../models/User.js'
 import { verified } from '../services/verification.js'
 function key() {
@@ -27,10 +28,11 @@ export function validSignature(body, signature, secret) {
 }
 const cookieOptions=()=>`Path=/api/auth; HttpOnly; SameSite=Lax; ${process.env.NODE_ENV==='production'?'Secure; ':''}`
 export async function issueSession(user,res) {
+  const account=await sessionUser(user)
   const token=randomBytes(40).toString('hex')
   await Refresh.create({hash:hash(token),user:user.id,version:user.tokenVersion||0,expiresAt:new Date(Date.now()+30*86400000)})
   res.setHeader('Set-Cookie',`garbhika_refresh=${token}; ${cookieOptions()}Max-Age=2592000`)
-  return {token:jwt.sign({sub:user.id,purpose:'access',version:user.tokenVersion||0},process.env.JWT_SECRET,{expiresIn:'15m'}),user:safeUser(user)}
+  return {token:jwt.sign({sub:user.id,purpose:'access',version:user.tokenVersion||0},process.env.JWT_SECRET,{expiresIn:'15m'}),user:account}
 }
 export async function rotateSession(req,res) {
   const raw=(req.headers.cookie||'').split(';').map(s=>s.trim()).find(s=>s.startsWith('garbhika_refresh='))?.split('=')[1]

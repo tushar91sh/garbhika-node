@@ -1,3 +1,4 @@
+import { requireMotherBookingProfile } from './mother-profile.js'
 import {credentialBlock} from './credentials.js'
 import mongoose from 'mongoose'
 import { googleBusy } from './google.js'
@@ -70,7 +71,7 @@ export async function slotsFor(expertId,serviceId,from,to,{limit=Infinity,forReq
   }return result
 }
 export async function createBooking(user,input,{welcome=false,createdBy=null}={}) {
-  const m=await motherFor(user);assert(m.consents.terms&&m.consents.privacy,'Complete onboarding and accept the terms/privacy policy before booking.')
+  const m=await requireMotherBookingProfile(user)
   assert(input.acceptedTerms===true,'Accept the booking, cancellation, and privacy terms before booking.')
   assert(String(input.reason||'').trim().length>=3,'Add a short reason for booking.')
   const service=await Service.findOne({_id:input.serviceId,active:true});assert(service,'Service not found.',404)

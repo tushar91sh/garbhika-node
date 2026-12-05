@@ -6,6 +6,8 @@ import { sendMail } from './email.js'
 export const developmentBypass = () =>
   process.env.NODE_ENV === 'development' &&
   process.env.OTP_DEV_BYPASS === 'true'
+// Fixed code used ONLY while developmentBypass() is true (NODE_ENV=development and OTP_DEV_BYPASS=true).
+export const DEV_OTP = '123456'
 export const verified = (user) =>
   user.emailVerified &&
   (user.verificationMethod !== 'development' || developmentBypass())
@@ -39,7 +41,7 @@ export function readChallenge(token) {
 }
 export async function issueOtp(user) {
   const now = new Date(),
-    code = String(randomInt(100000, 1000000))
+    code = developmentBypass() ? DEV_OTP : String(randomInt(100000, 1000000))
   const fresh = {
     $or: [
       { otpWindow: { $exists: false } },
@@ -77,7 +79,7 @@ export async function issueOtp(user) {
     'Please wait 60 seconds between codes. Maximum 5 codes per hour.',
     429,
   )
-  if (developmentBypass() && !process.env.BREVO_API_KEY)
+  if (developmentBypass())
     return {
       devBypassAvailable: true,
       developmentCode: code,
