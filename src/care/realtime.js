@@ -12,7 +12,7 @@ export async function attachRealtime(server) {
   // Revalidate every client event so role/status/token revocation takes effect on open sockets.
   let lastTyping=0
   socket.on('typing',async payload=>{
-   try{if(Date.now()-lastTyping<1200)return;lastTyping=Date.now();const current=await User.findById(user.id).select('status tokenVersion');if(!current||['suspended','deleted'].includes(current.status)||(current.tokenVersion||0)!==user.version){socket.disconnect();return}
+   try{if(Date.now()-lastTyping<1200)return;lastTyping=Date.now();const current=await User.findById(user.id).select('status tokenVersion');if(!current||['suspended','deleted'].includes(current.status)||user.role==='expert'&&current.status!=='active'||(current.tokenVersion||0)!==user.version){socket.disconnect();return}
     const t=await Thread.findById(payload?.thread);if(!t||+t.closesAt<Date.now()||![String(t.mother),String(t.expert)].includes(user.id))return
     const recipient=String(t.mother)===user.id?t.expert:t.mother;emitUser(recipient,'typing',{thread:t.id,user:user.id,active:payload.active===true})
    }catch{/* Invalid thread events are ignored. */}

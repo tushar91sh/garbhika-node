@@ -51,3 +51,20 @@ export const requireRole=(...roles)=>(req,res,next)=>{
  if(req.user?.role==='expert'&&req.user.status!=='active'&&!req.path.startsWith('/expert/profile'))return res.status(403).json({message:'Expert approval is required before accessing this workspace.'})
  next()
 }
+
+export const isReadOnlyExpert = user => user?.role === 'expert' && user.status !== 'active'
+
+// Used only on ownership-scoped workspace read endpoints.
+export function requireExpertWorkspaceRead(req, res, next) {
+  if (req.user?.role !== 'expert' || !['GET','HEAD'].includes(req.method)) {
+    return res.status(403).json({ message: 'Expert access required.' })
+  }
+  next()
+}
+
+export function requireWritableWorkspace(req, res, next) {
+  if (isReadOnlyExpert(req.user)) {
+    return res.status(403).json({ message: 'Workspace changes are available after expert approval.' })
+  }
+  next()
+}

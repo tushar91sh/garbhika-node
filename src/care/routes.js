@@ -16,7 +16,7 @@ import Inquiry from '../models/Inquiry.js'
 import Subscriber from '../models/Subscriber.js'
 import CommunityMember from '../models/CommunityMember.js'
 import AuditLog from '../models/AuditLog.js'
-import { requireAuth,requireRole } from '../middleware/auth.js'
+import { requireAuth,requireRole,requireExpertWorkspaceRead,requireWritableWorkspace,isReadOnlyExpert } from '../middleware/auth.js'
 import { assert,clean,passwordOk,validEmail,safeUser } from '../utils/validation.js'
 import { Mother,Expert,Service,Availability,Note,Task,TaskCheck,Journal,Thread,Message,Group,Review,Subscription,Payout,Notification,AccessLog,Settings,CareTemplate,Document,GroupRegistration } from './models.js'
 import { encrypt,decrypt } from './security.js'
@@ -28,9 +28,10 @@ import { joinToken } from './video.js'
 import { sharedHealth,notesFor,healthAccess } from './health.js'
 const router=Router()
 const auth=[requireAuth],mother=[requireAuth,requireRole('mother')],expert=[requireAuth,requireRole('expert')],admin=[requireAuth,requireRole('admin','superadmin')]
+const expertRead=[requireAuth,requireExpertWorkspaceRead]
 const id=(value)=>{assert(mongoose.isValidObjectId(value),'Invalid identifier.');return value}
 const page=req=>({page:Math.max(1,Number(req.query.page)||1),limit:Math.max(1,Math.min(100,Number(req.query.limit)||25))})
-async function list(res,model,filter,req,populate,select){const p=page(req),q=model.find(filter).sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit);if(populate)q.populate(populate);if(select)q.select(select);res.json({items:await q,...p,total:await model.countDocuments(filter)})}
+async function list(res,model,filter,req,populate,select,project){const p=page(req),q=model.find(filter).sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit);if(populate)q.populate(populate);if(select)q.select(select);const rows=await q;res.json({items:project?rows.map(project):rows,...p,total:await model.countDocuments(filter)})}
 async function audit(req,action,target,before,after,reason){await AuditLog.create({actor:req.user.id,actorEmail:req.user.email,action,resource:'care',resourceId:String(target),details:{before,after,reason}})}
 async function ownBooking(req){const b=await Booking.findById(id(req.params.id));assert(b,'Booking not found.',404);assert(String(b.mother||b.user)===req.user.id||String(b.expert)===req.user.id||isAdmin(req.user),'Booking not found.',404);return b}
 async function expertClient(req,motherId){assert(await Booking.exists({expert:req.user.id,mother:id(motherId),status:{$in:['confirmed','in_progress','completed']}}),'No eligible booking with this client.',403)}
@@ -93,13 +94,14 @@ router.get('/care/bookings',...auth,async(req,res)=>{
  assert(isMother(req.user)||req.user.role==='expert'||isAdmin(req.user),'This role cannot access bookings.',403)
  const filter=isMother(req.user)?{$or:[{mother:req.user.id},{user:req.user.id}]}:req.user.role==='expert'?{expert:req.user.id}:{}
  if(req.query.status)filter.status=req.query.status
- const p=page(req),q=Booking.find(filter).populate([{path:'service'},{path:'mother',select:'name'},{path:'expert',select:'name'}]).select('-request.noteCipher +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
+ const readOnly=isReadOnlyExpert(req.user)
+ const p=page(req),q=Booking.find(filter).populate([{path:'service'},{path:'mother',select:'name'},{path:'expert',select:'name'}]).select(readOnly?'name mother service startAt endAt preferredDate status createdBy request.date request.window request.expiresAt payment.kind payment.amount payment.status payment.captured':'-request.noteCipher +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
  const items=await q
- res.json({items:items.map(b=>{const value=b.toObject();value.reason=b.intakeCipher&&!isAdmin(req.user)?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;if(isAdmin(req.user)&&value.meeting)delete value.meeting.url;return value}),...p,total:await Booking.countDocuments(filter)})
+ res.json({items:items.map(b=>{const value=b.toObject();if(readOnly)return value;value.reason=b.intakeCipher&&!isAdmin(req.user)?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;if(isAdmin(req.user)&&value.meeting)delete value.meeting.url;return value}),...p,total:await Booking.countDocuments(filter)})
 })
 router.post('/bookings',...mother,async(req,res)=>{const booking=await createBooking(req.user,req.body);res.status(201).json({booking,keyId:process.env.RAZORPAY_KEY_ID,mock:paymentMock()})})
 router.post('/bookings/:id/mock-payment',...auth,async(req,res)=>{assert(isMother(req.user)||isAdmin(req.user),'Payment access denied.',403);const b=await ownBooking(req);res.json({booking:await mockPayment(b)})})
-router.post('/bookings/:id/cancel',...auth,async(req,res)=>{const b=await ownBooking(req);if(!b.mode){assert(isMother(req.user)&&['requested','confirmed'].includes(b.status),'Booking cannot be cancelled.');b.status='cancelled';await b.save();return res.json({booking:b})}assert(isMother(req.user)||req.user.role==='expert','Use the admin refund action.',403);res.json({booking:await cancelBooking(b,req.user.role==='expert'?'expert':'mother',req.body.reason)})})
+router.post('/bookings/:id/cancel',...auth,requireWritableWorkspace,async(req,res)=>{const b=await ownBooking(req);if(!b.mode){assert(isMother(req.user)&&['requested','confirmed'].includes(b.status),'Booking cannot be cancelled.');b.status='cancelled';await b.save();return res.json({booking:b})}assert(isMother(req.user)||req.user.role==='expert','Use the admin refund action.',403);res.json({booking:await cancelBooking(b,req.user.role==='expert'?'expert':'mother',req.body.reason)})})
 router.patch('/me/bookings/:id/cancel',...mother,async(req,res)=>{const b=await ownBooking(req);if(b.mode)return res.json({booking:await cancelBooking(b,'mother',req.body.reason||'Cancelled by mother')});assert(b.status==='requested'||b.status==='confirmed','Booking cannot be cancelled.');b.status='cancelled';await b.save();res.json({booking:b})})
 router.post('/bookings/:id/reschedule',...mother,async(req,res)=>{
  const b=await ownBooking(req);assert(b.status==='confirmed'&&!b.rescheduled&&+b.startAt-Date.now()>=12*HOUR,'One free reschedule is allowed at least 12 hours before start.')
@@ -138,7 +140,7 @@ router.post('/bookings/:id/complete-meet', ...expert, async (req, res) => {
   await both(booking, 'session.completed', 'Session completed')
   res.json({ booking })
 })
-router.get('/bookings/:id/join-token',...auth,async(req,res)=>res.json(await joinToken(await ownBooking(req),req.user,{audioOnly:req.query.audioOnly==='true'})))
+router.get('/bookings/:id/join-token',...auth,requireWritableWorkspace,async(req,res)=>res.json(await joinToken(await ownBooking(req),req.user,{audioOnly:req.query.audioOnly==='true'})))
 router.get('/expert/profile/booking-readiness',...expert,async(req,res)=>{
  const profile=await Expert.findOne({user:req.user.id});assert(profile,'Expert profile not found.',404)
  const services=await Service.find({expert:req.user.id})
@@ -160,7 +162,14 @@ router.post('/expert/services',...expert,async(req,res)=>{
  const fields={type:b.type,title:clean(b.title),durationMin:Number(b.durationMin),priceInr:Number(b.priceInr),active:b.active!==false}
  const s=b.id?await Service.findOneAndUpdate({_id:id(b.id),expert:req.user.id},{$set:fields},{new:true,runValidators:true}):await Service.create({expert:req.user.id,...fields});assert(s,'Service not found.',404);res.json({service:s})
 })
-router.get('/expert/availability',...expert,async(req,res)=>res.json(await availabilityFor(req.user.id)))
+router.get('/expert/availability',...expertRead,async(req,res)=>{
+ if(!isReadOnlyExpert(req.user))return res.json(await availabilityFor(req.user.id))
+ const expertId=req.user.id
+ const saved=await Availability.findOne({expert:expertId})
+ if(saved)return res.json(saved)
+ const defaults=(await Settings.findOne({key:'bookingDefaults'}))?.value||{}
+ return res.json(new Availability({...defaults,expert:expertId}))
+})
 router.put('/expert/availability',...expert,async(req,res)=>{
  const b=req.body;assert(Array.isArray(b.weekly)&&b.weekly.length<=21&&Array.isArray(b.overrides||[]),'Provide weekly availability and overrides.')
  const time=x=>/^([01]\d|2[0-3]):[0-5]\d$/.test(x)
@@ -169,10 +178,10 @@ router.put('/expert/availability',...expert,async(req,res)=>{
  const value={weekly:b.weekly,overrides:b.overrides||[],bufferMin:Number(b.bufferMin),minNoticeH:Number(b.minNoticeH),windowDays:Number(b.windowDays),maxPerDay:Number(b.maxPerDay),allowInstant:b.allowInstant===true,allowRequests:b.allowRequests===true}
  res.json(await Availability.findOneAndUpdate({expert:req.user.id},{$set:value},{upsert:true,new:true,runValidators:true}))
 })
-router.get('/expert/clients',...expert,async(req,res)=>{
- const ids=await Booking.find({expert:req.user.id,status:{$in:['confirmed','in_progress','completed']}}).distinct('mother');res.json({items:await User.find({_id:{$in:ids}}).select('name email')})
+router.get('/expert/clients',...expertRead,async(req,res)=>{
+ const ids=await Booking.find({expert:req.user.id,status:{$in:['confirmed','in_progress','completed']}}).distinct('mother');res.json({items:await User.find({_id:{$in:ids}}).select(isReadOnlyExpert(req.user)?'name':'name email')})
 })
-router.get('/clients/:id/notes',...auth,async(req,res)=>{assert(isMother(req.user)||req.user.role==='expert','Notes are private.',403);if(isMother(req.user))assert(req.user.id===req.params.id,'Notes are private.',403);res.json({items:await notesFor(req.user,id(req.params.id))})})
+router.get('/clients/:id/notes',...auth,requireWritableWorkspace,async(req,res)=>{assert(isMother(req.user)||req.user.role==='expert','Notes are private.',403);if(isMother(req.user))assert(req.user.id===req.params.id,'Notes are private.',403);res.json({items:await notesFor(req.user,id(req.params.id))})})
 router.post('/bookings/:id/note',...expert,async(req,res)=>{
  const b=await ownBooking(req);assert(b.status==='completed','Notes can be published after the session is completed.')
  await expertClient(req,String(b.mother))
@@ -198,8 +207,8 @@ router.post('/me/journal',...mother,async(req,res)=>{
 router.post('/me/journal/:id/acknowledge',...mother,async(req,res)=>{await Journal.updateOne({_id:id(req.params.id),mother:req.user.id},{$set:{acknowledgedAt:new Date()}});res.json({ok:true})})
 router.get('/threads',...auth,async(req,res)=>{assert(isMother(req.user)||req.user.role==='expert','Chat is private.',403);res.json({items:await Thread.find(isMother(req.user)?{mother:req.user.id}:{expert:req.user.id}).populate('mother expert','name')})})
 async function ownThread(req){const t=await Thread.findById(id(req.params.id));assert(t&&(String(t.mother)===req.user.id||String(t.expert)===req.user.id),'Thread not found.',404);return t}
-router.get('/threads/:id/messages',...auth,async(req,res)=>{const t=await ownThread(req),p=page(req),messages=await Message.find({thread:t.id}).select('+bodyCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit);await Message.updateMany({thread:t.id,sender:{$ne:req.user.id},readAt:null},{$set:{readAt:new Date()}});res.json({items:messages.reverse().map(m=>({...m.toObject(),body:decrypt(m.bodyCipher,''),bodyCipher:undefined})),...p,total:await Message.countDocuments({thread:t.id}),readOnly:+t.closesAt<Date.now()})})
-router.post('/threads/:id/messages',...auth,async(req,res)=>{
+router.get('/threads/:id/messages',...auth,async(req,res)=>{const t=await ownThread(req),p=page(req),messages=await Message.find({thread:t.id}).select('+bodyCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit);if(!isReadOnlyExpert(req.user))await Message.updateMany({thread:t.id,sender:{$ne:req.user.id},readAt:null},{$set:{readAt:new Date()}});res.json({items:messages.reverse().map(m=>({...m.toObject(),body:decrypt(m.bodyCipher,''),bodyCipher:undefined})),...p,total:await Message.countDocuments({thread:t.id}),readOnly:isReadOnlyExpert(req.user)||+t.closesAt<Date.now()})})
+router.post('/threads/:id/messages',...auth,requireWritableWorkspace,async(req,res)=>{
  const t=await ownThread(req);assert(+t.closesAt>=Date.now(),'This thread is read-only 30 days after your last session.',403)
  const text=clean(req.body.body);assert(text.length>0&&text.length<=5000,'Message must be 1–5,000 characters.')
  const attachments=(req.body.attachments||[]).slice(0,5);for(const a of attachments)assert(await Document.exists({_id:id(a.documentId),owner:req.user.id}),'Attachment ownership mismatch.')
@@ -211,7 +220,7 @@ router.post('/threads/:id/messages',...auth,async(req,res)=>{
  if(crisis){const clinicians=await Expert.find({safetyOnCall:true,'verification.status':'approved'}).distinct('user');const staff=await User.find({$or:[{role:{$in:['admin','superadmin']}},{_id:{$in:clinicians}}]});for(const u of staff)await alert(u.id,'chat.safety','Urgent message safety review','A message was flagged for a safety review.',{messageId:msg.id});await Message.updateOne({_id:msg.id},{$set:{reported:true}})}
  res.status(201).json({id:msg.id,...(crisis?{safetyNotice:'If you are in danger or thinking of harming yourself, please call your local emergency number or Tele-MANAS at 14416 (India, free, 24x7) right now. Your care team has been alerted.'}:{})})
 })
-router.post('/messages/:id/report',...auth,async(req,res)=>{const msg=await Message.findById(id(req.params.id));assert(msg,'Message not found.',404);const t=await Thread.findById(msg.thread);assert(t&&[String(t.mother),String(t.expert)].includes(req.user.id),'Access denied.',403);msg.reported=true;await msg.save();res.json({ok:true})})
+router.post('/messages/:id/report',...auth,requireWritableWorkspace,async(req,res)=>{const msg=await Message.findById(id(req.params.id));assert(msg,'Message not found.',404);const t=await Thread.findById(msg.thread);assert(t&&[String(t.mother),String(t.expert)].includes(req.user.id),'Access denied.',403);msg.reported=true;await msg.save();res.json({ok:true})})
 router.get('/me/membership',...mother,async(req,res)=>res.json({profile:await motherFor(req.user),plans,subscription:await Subscription.findOne({mother:req.user.id}).sort({createdAt:-1})}))
 router.post('/subscriptions',...mother,async(req,res)=>{await motherFor(req.user);res.json(await createSubscription(req.user,req.body.plan))})
 router.post('/subscriptions/change',...mother,async(req,res)=>{
@@ -223,17 +232,21 @@ router.post('/subscriptions/change',...mother,async(req,res)=>{
  else{const planId=process.env[next==='village'?'RAZORPAY_VILLAGE_PLAN_ID':'RAZORPAY_PREMIUM_PLAN_ID'];assert(planId,'Configure subscription plan IDs.',503);await razor(`/subscriptions/${sub.providerId}`,{plan_id:planId,schedule_change_at:upgrade?'now':'cycle_end',customer_notify:1},'PATCH');sub.pendingPlan=next}
  await sub.save();res.json({subscription:sub,message:upgrade?'Upgrade submitted; credits are activated after verified payment.':'Downgrade scheduled for the next renewal.'})
 })
-router.get('/expert/earnings',...expert,async(req,res)=>{
+router.get('/expert/earnings',...expertRead,async(req,res)=>{
  const e=await Expert.findOne({user:req.user.id}),bookings=await Booking.find({expert:req.user.id,status:'completed'}).sort({endAt:-1}),items=bookings.map(b=>({booking:b.id,date:b.endAt,...payoutFor(b,e.commissionPct),payableAfter:new Date(+b.endAt+48*HOUR),paid:!!b.payoutId}));const hosted=await Group.find({host:req.user.id,startAt:{$lt:new Date()}});for(const g of hosted){const end=new Date(+g.startAt+g.durationMin*MIN);if(+end>Date.now())continue;for(const reg of await GroupRegistration.find({group:g.id,status:'confirmed',amount:{$gt:0}})){const fee=Math.round(reg.amount*30)/100;items.push({booking:reg.id,date:end,gross:reg.amount,fee,net:Math.round((reg.amount-fee)*100)/100,payableAfter:new Date(+end+48*HOUR),paid:!!reg.payoutId,group:g.title})}}res.json({items,gross:items.reduce((s,x)=>s+x.gross,0),fee:items.reduce((s,x)=>s+x.fee,0),net:items.reduce((s,x)=>s+x.net,0),payouts:await Payout.find({expert:req.user.id}).sort({createdAt:-1})})
 })
 router.post('/bookings/:id/review',...mother,async(req,res)=>{
  const b=await ownBooking(req);assert(b.status==='completed'&&Date.now()-+b.endAt<=14*DAY,'Reviews are available for 14 days after a completed session.');assert(Number.isInteger(req.body.stars)&&req.body.stars>=1&&req.body.stars<=5,'Choose 1–5 stars.');await Review.create({booking:b.id,mother:req.user.id,expert:b.expert,stars:req.body.stars,text:clean(req.body.text).slice(0,2000)});const avg=await Review.aggregate([{$match:{expert:b.expert,status:'visible'}},{$group:{_id:null,rating:{$avg:'$stars'},count:{$sum:1}}}]);await Expert.updateOne({user:b.expert},{$set:{rating:avg[0]?.rating||0,reviewCount:avg[0]?.count||0}});res.json({ok:true})
 })
-router.get('/expert/reviews',...expert,async(req,res)=>list(res,Review,{expert:req.user.id},req,{path:'mother',select:'name'}))
+router.get('/expert/reviews',...expertRead,async(req,res)=>list(res,Review,{expert:req.user.id},req,{path:'mother',select:'name'},isReadOnlyExpert(req.user)?'stars text mother reply':undefined))
 router.post('/reviews/:id/reply',...expert,async(req,res)=>{assert(clean(req.body.text),'Enter a reply.');const r=await Review.findOneAndUpdate({_id:id(req.params.id),expert:req.user.id,reply:{$in:[null,'']}},{$set:{reply:clean(req.body.text).slice(0,2000)}},{new:true});assert(r,'Review already replied to or not found.',409);res.json({review:r})})
-router.post('/reviews/:id/report',...auth,async(req,res)=>{assert(clean(req.body.reason),'Give a report reason.');await Review.updateOne({_id:id(req.params.id)},{$set:{reportReason:clean(req.body.reason).slice(0,500)}});res.json({ok:true})})
+router.post('/reviews/:id/report',...auth,requireWritableWorkspace,async(req,res)=>{assert(clean(req.body.reason),'Give a report reason.');await Review.updateOne({_id:id(req.params.id)},{$set:{reportReason:clean(req.body.reason).slice(0,500)}});res.json({ok:true})})
 router.get('/groups',async(req,res)=>res.json({items:await Group.find({status:'live',startAt:{$gt:new Date()}}).select('-registrations').populate('host','name')}))
-router.get('/expert/groups',...expert,async(req,res)=>list(res,Group,{host:req.user.id},req))
+router.get('/expert/groups',...expertRead,async(req,res)=>{
+ if(!isReadOnlyExpert(req.user))return list(res,Group,{host:req.user.id},req)
+ return list(res,Group,{host:req.user.id},req,null,'title startAt status capacity registrations',
+   group=>({_id:group.id,title:group.title,startAt:group.startAt,status:group.status,capacity:group.capacity,registeredCount:group.registrations?.length||0}))
+})
 router.post('/expert/groups',...expert,async(req,res)=>{assert(clean(req.body.title)&&+new Date(req.body.startAt)>Date.now()&&Number.isInteger(req.body.capacity)&&req.body.capacity>=1&&req.body.capacity<=500&&req.body.durationMin>=15&&req.body.durationMin<=180&&Number(req.body.priceInr)>=0,'Enter valid group session details.');const g=await Group.create({host:req.user.id,title:clean(req.body.title),startAt:req.body.startAt,durationMin:req.body.durationMin,capacity:req.body.capacity,priceInr:req.body.priceInr,audience:clean(req.body.audience)});res.status(201).json({group:g})})
 router.get('/me/library',...mother,async(req,res)=>{const m=await motherFor(req.user);res.json({bookmarks:m.bookmarks,groups:m.groups,sessions:await Group.find({'registrations.mother':req.user.id}).select('-registrations').populate('host','name')})})
 router.put('/me/library',...mother,async(req,res)=>{const m=await motherFor(req.user);if(Array.isArray(req.body.bookmarks))m.bookmarks=req.body.bookmarks.slice(0,100).map(x=>clean(x).slice(0,500));if(Array.isArray(req.body.groups))m.groups=req.body.groups.slice(0,30).map(x=>clean(x).slice(0,80));await m.save();res.json({profile:m})})

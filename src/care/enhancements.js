@@ -8,7 +8,7 @@ import mongoose from 'mongoose'
 import User from '../models/User.js'
 import Booking from '../models/Booking.js'
 import AuditLog from '../models/AuditLog.js'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAuth, requireRole, requireExpertWorkspaceRead, isReadOnlyExpert } from '../middleware/auth.js'
 import { assert, clean } from '../utils/validation.js'
 import { Mother, Expert, Service, Availability, Note, Task, TaskCheck, Journal, LiveNote, RefundRequest, CareTemplate, Settings, Payout, Thread, Group, AccessLog, CommunityPost } from './models.js'
 import { requireMotherBookingProfile } from './mother-profile.js'
@@ -24,8 +24,13 @@ async function eligible(expertId,motherId){assert(await Booking.exists({expert:e
 export {weeklyAdherence as adherence} from './schedules.js'
 async function planFor(motherId,expertId){const items=await Task.find({mother:motherId,...(expertId?{expert:expertId}:{})}).populate('expert','name'),checks=await TaskCheck.find({mother:motherId,date:{$gte:istDate(new Date(Date.now()-7*DAY))}});return {items:items.map(t=>({...t.toObject(),dueToday:scheduledOn(t,istDate()),scheduleLabel:scheduleLabel(t)})),checks,adherence:adherence(items,checks)}}
 router.get('/me/care-plan',...mother,async(req,res)=>res.json(await planFor(req.user.id)))
-router.get('/expert/clients/:id',...expert,async(req,res)=>{
+router.get('/expert/clients/:id',requireAuth,requireExpertWorkspaceRead,async(req,res)=>{
  const motherId=id(req.params.id);await eligible(req.user.id,motherId)
+ if(isReadOnlyExpert(req.user))return res.json({
+  user:await User.findById(motherId).select('name'),
+  bookings:await Booking.find({expert:req.user.id,mother:motherId}).select('startAt status').sort({startAt:-1}),
+  readOnly:true
+ })
  let health=null;try{health=await sharedHealth(req.user,motherId)}catch(e){if(![403,404].includes(e.status))throw e}
  const plan=await planFor(motherId,req.user.id)
  res.json({user:await User.findById(motherId).select('name email'),health,tasks:plan.items,adherence:plan.adherence,bookings:await Booking.find({expert:req.user.id,mother:motherId}).populate('service','title').select('-request.noteCipher -notes').sort({startAt:-1})})

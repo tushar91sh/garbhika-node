@@ -13,5 +13,9 @@ export function errorHandler(error, req, res, _next) {
   }
   const status = error.status || 500
   if (status >= 500) logger.error('Unhandled error', { requestId: req.id, path: req.originalUrl, error: error.message, stack: error.stack })
-  res.status(status).json({ message: status === 500 ? 'Internal server error.' : error.message, requestId: req.id })
+  const productionFailure = process.env.NODE_ENV === 'production' && status >= 500
+  const message = productionFailure
+    ? 'Sorry, this service is temporarily unavailable. Please try again shortly.'
+    : status === 500 ? 'Internal server error.' : error.message
+  res.status(status).json({ message, requestId: req.id })
 }

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import Booking from '../models/Booking.js'
 import User from '../models/User.js'
 import { Expert, Job } from './models.js'
-import { requireAuth, requireRole } from '../middleware/auth.js'
+import { requireAuth, requireRole, requireExpertWorkspaceRead } from '../middleware/auth.js'
 import { encrypt, decrypt } from './security.js'
 import { assert } from '../utils/validation.js'
 
@@ -66,7 +66,7 @@ function protectedCalendar(expert) {
   })
 }
 
-router.get('/expert/google/status', requireAuth, requireRole('expert'), async (req, res) => {
+router.get('/expert/google/status', requireAuth, requireExpertWorkspaceRead, async (req, res) => {
   const connection = await expertCalendar(req.user.id)
   res.json({ connected: Boolean(connection), canCreateMeet: Boolean(connection?.credentials.calendarId) })
 })
