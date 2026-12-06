@@ -1,3 +1,5 @@
+import { newMeeting, retireMeeting } from './booking-meet.js'
+import { slotWriteError } from './booking-slots.js'
 import {applicationChecklist} from './onboarding.js'
 import {scheduledOn,scheduleLabel} from './schedules.js'
 import {bookingReadiness} from './bookability.js'
@@ -93,7 +95,7 @@ router.get('/care/bookings',...auth,async(req,res)=>{
  if(req.query.status)filter.status=req.query.status
  const p=page(req),q=Booking.find(filter).populate([{path:'service'},{path:'mother',select:'name'},{path:'expert',select:'name'}]).select('-request.noteCipher +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
  const items=await q
- res.json({items:items.map(b=>{const value=b.toObject();value.reason=b.intakeCipher&&!isAdmin(req.user)?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;return value}),...p,total:await Booking.countDocuments(filter)})
+ res.json({items:items.map(b=>{const value=b.toObject();value.reason=b.intakeCipher&&!isAdmin(req.user)?decrypt(b.intakeCipher,''):'';delete value.intakeCipher;if(isAdmin(req.user)&&value.meeting)delete value.meeting.url;return value}),...p,total:await Booking.countDocuments(filter)})
 })
 router.post('/bookings',...mother,async(req,res)=>{const booking=await createBooking(req.user,req.body);res.status(201).json({booking,keyId:process.env.RAZORPAY_KEY_ID,mock:paymentMock()})})
 router.post('/bookings/:id/mock-payment',...auth,async(req,res)=>{assert(isMother(req.user)||isAdmin(req.user),'Payment access denied.',403);const b=await ownBooking(req);res.json({booking:await mockPayment(b)})})
@@ -101,8 +103,22 @@ router.post('/bookings/:id/cancel',...auth,async(req,res)=>{const b=await ownBoo
 router.patch('/me/bookings/:id/cancel',...mother,async(req,res)=>{const b=await ownBooking(req);if(b.mode)return res.json({booking:await cancelBooking(b,'mother',req.body.reason||'Cancelled by mother')});assert(b.status==='requested'||b.status==='confirmed','Booking cannot be cancelled.');b.status='cancelled';await b.save();res.json({booking:b})})
 router.post('/bookings/:id/reschedule',...mother,async(req,res)=>{
  const b=await ownBooking(req);assert(b.status==='confirmed'&&!b.rescheduled&&+b.startAt-Date.now()>=12*HOUR,'One free reschedule is allowed at least 12 hours before start.')
- const updated=await transaction(async session=>{await Expert.updateOne({user:b.expert},{$inc:{lockVersion:1}},{session});const current=await Booking.findById(b.id).session(session);assert(current.status==='confirmed'&&!current.rescheduled,'Booking changed.',409);const s=await Service.findById(b.service).session(session);const slot=await checkSlot(s,req.body.startAt,session,{ignoreId:b.id,reschedule:true});Object.assign(current,{startAt:slot.startAt,endAt:slot.endAt,dateKey:slot.dateKey,timeSlot:slot.timeSlot,rescheduled:true});await current.save({session});return current})
- await onConfirmed(updated);await both(updated,'booking.rescheduled','Session rescheduled');res.json({booking:updated})
+ const service = await Service.findById(b.service)
+ assert(service, 'Service unavailable.', 409)
+ const slot = await checkSlot(service, req.body.startAt, undefined, { ignoreId: b.id, reschedule: true })
+ assert(+slot.startAt !== +b.startAt, 'Choose a different time.')
+ let updated
+ try {
+   updated = await Booking.findOneAndUpdate({
+     _id: b.id, status: 'confirmed', expert: b.expert, startAt: b.startAt, rescheduled: { $ne: true },
+   }, { ...retireMeeting(b), $set: {
+     startAt: slot.startAt, endAt: slot.endAt, preferredDate: slot.startAt, dateKey: slot.dateKey, timeSlot: slot.timeSlot,
+     reservedMinutes: slot.reservedMinutes, rescheduled: true, meeting: newMeeting('rescheduled'),
+   } }, { new: true })
+ } catch (error) { slotWriteError(error) }
+ assert(updated, 'Booking changed.', 409)
+ await onConfirmed(updated)
+ res.json({ booking: updated })
 })
 router.post('/bookings/:id/accept',...expert,async(req,res)=>{const b=await ownBooking(req);res.json({booking:await confirmRequest(b,req.body.startAt)})})
 router.post('/bookings/:id/propose',...expert,async(req,res)=>{
@@ -113,6 +129,15 @@ router.post('/bookings/:id/propose',...expert,async(req,res)=>{
 })
 router.post('/bookings/:id/choose',...mother,async(req,res)=>{const b=await ownBooking(req);assert(b.status==='proposed'&&b.proposals.some(x=>+x===+new Date(req.body.startAt)),'Choose one of the proposed slots.');res.json({booking:await confirmRequest(b,req.body.startAt)})})
 router.post('/bookings/:id/decline',...expert,async(req,res)=>{const b=await ownBooking(req);assert(['requested','proposed'].includes(b.status),'Request is no longer open.',409);assert(clean(req.body.reason).length>=3,'A decline reason is required.');b.status='declined';b.cancel={by:'expert',at:new Date(),reason:clean(req.body.reason)};b.payment.refundFraction=1;await b.save();await refundBooking(b,1);await both(b,'booking.declined','Session request declined');res.json({booking:b})})
+router.post('/bookings/:id/complete-meet', ...expert, async (req, res) => {
+  const booking = await Booking.findOneAndUpdate({
+    _id: id(req.params.id), expert: req.user.id, status: { $in: ['confirmed', 'in_progress'] },
+    'meeting.state': 'ready', endAt: { $lte: new Date() },
+  }, { $set: { status: 'completed' } }, { new: true })
+  assert(booking, 'This Meet session cannot be marked complete yet.', 409)
+  await both(booking, 'session.completed', 'Session completed')
+  res.json({ booking })
+})
 router.get('/bookings/:id/join-token',...auth,async(req,res)=>res.json(await joinToken(await ownBooking(req),req.user,{audioOnly:req.query.audioOnly==='true'})))
 router.get('/expert/profile/booking-readiness',...expert,async(req,res)=>{
  const profile=await Expert.findOne({user:req.user.id});assert(profile,'Expert profile not found.',404)
@@ -253,7 +278,7 @@ router.patch('/admin/experts/:id/verification',...admin,async(req,res)=>{
 })
 router.get('/admin/care/bookings',...admin,async(req,res)=>{
  const p=page(req),filter=req.query.status?{status:req.query.status}:{},items=await Booking.find(filter).populate([{path:'mother',select:'name email'},{path:'expert',select:'name'},{path:'service',select:'title'}]).select('-request.noteCipher -notes +intakeCipher').sort({createdAt:-1}).skip((p.page-1)*p.limit).limit(p.limit)
- res.json({items:items.map(b=>{const value=b.toObject();delete value.intakeCipher;return value}),...p,total:await Booking.countDocuments(filter)})
+ res.json({items:items.map(b=>{const value=b.toObject();delete value.intakeCipher;if(value.meeting)delete value.meeting.url;return value}),...p,total:await Booking.countDocuments(filter)})
 })
 router.post('/admin/bookings',...admin,async(req,res)=>{
  const customer=await User.findOne({_id:id(req.body.customerId),role:{$in:['user','mother']},status:'active'});assert(customer,'Choose an active customer account.',404)
@@ -275,7 +300,23 @@ router.post('/admin/bookings/:id/cancel',...admin,async(req,res)=>{
 router.post('/admin/bookings/:id/refund',...admin,async(req,res)=>{const b=await Booking.findById(id(req.params.id));assert(b,'Booking not found.',404);assert([0.5,1].includes(Number(req.body.fraction))&&clean(req.body.reason).length>=3,'Choose full/50% refund and provide a reason.');const amount=b.payment.amount*Number(req.body.fraction);assert(req.user.role==='superadmin'||amount<=5000,'Refunds above ₹5,000 require superadmin.',403);assert(!b.payment.refunded,'Refund already processed.',409);b.payment.refundFraction=Number(req.body.fraction);b.payment.refundReason=clean(req.body.reason);b.payment.refundState='pending';await b.save();await refundBooking(b,Number(req.body.fraction));await audit(req,'booking.refund',b.id,{captured:b.payment.captured},{fraction:req.body.fraction},req.body.reason);res.json({ok:true})})
 router.post('/admin/bookings/:id/reassign',...admin,async(req,res)=>{
  const b=await Booking.findById(id(req.params.id));assert(b&&b.status==='confirmed','Only confirmed bookings can be reassigned.');assert(clean(req.body.reason).length>=3,'Provide a reassignment reason.');const old=await Service.findById(b.service),s=await Service.findOne({_id:id(req.body.serviceId),active:true,type:old.type,durationMin:b.durationMin});assert(s,'Choose a replacement with the same service and duration.')
- await transaction(async session=>{for(const expertId of [String(b.expert),String(s.expert)].sort())await Expert.updateOne({user:expertId},{$inc:{lockVersion:1}},{session});const current=await Booking.findOne({_id:b.id,status:'confirmed',expert:b.expert}).session(session);assert(current,'Booking changed.',409);await checkSlot(s,b.startAt,session,{ignoreId:b.id,reschedule:true});current.expert=s.expert;current.expertKey=String(s.expert);current.expertId=String(s.expert);current.expertName=(await User.findById(s.expert).session(session)).name;current.service=s.id;await current.save({session})});await audit(req,'booking.reassign',b.id,{expert:b.expert},{expert:s.expert},req.body.reason);res.json({ok:true})
+ assert(String(s.expert) !== String(b.expert), 'Choose a different expert.')
+ const slot = await checkSlot(s, b.startAt, undefined, { ignoreId: b.id, reschedule: true })
+ const expertName = (await User.findById(s.expert)).name
+ let updated
+ try {
+   updated = await Booking.findOneAndUpdate({
+     _id: b.id, status: 'confirmed', expert: b.expert, startAt: b.startAt,
+   }, { ...retireMeeting(b), $set: {
+     expert: s.expert, expertKey: String(s.expert), expertId: String(s.expert), expertName,
+     service: s.id, reservedMinutes: slot.reservedMinutes, meeting: newMeeting('reassigned'),
+   } }, { new: true })
+ } catch (error) { slotWriteError(error) }
+ assert(updated, 'Booking changed.', 409)
+ await onConfirmed(updated)
+ await alert(b.expert, 'booking.released', 'Session reassigned', 'This session has moved to another Garbhika expert.')
+ await audit(req,'booking.reassign',b.id,{expert:b.expert},{expert:s.expert},req.body.reason)
+ res.json({ok:true})
 })
 router.get('/admin/care/customers',...admin,async(req,res)=>{
  const filter={role:{$in:['user','mother']},status:'active'},term=clean(req.query.q).slice(0,80)
@@ -285,7 +326,7 @@ router.get('/admin/care/customers',...admin,async(req,res)=>{
 })
 router.get('/admin/care/users',...admin,async(req,res)=>list(res,User,{},req,null,'name email role status createdAt'))
 router.patch('/admin/users/:id/status',...admin,async(req,res)=>{const u=await User.findById(id(req.params.id));assert(u&&u.id!==req.user.id,'Cannot change your own status.');assert(!isAdmin(u)||req.user.role==='superadmin','Only superadmin can manage administrators.',403);assert(['active','suspended'].includes(req.body.status)&&clean(req.body.reason).length>=3,'A status and reason are required.');const before=u.status;u.status=req.body.status;u.tokenVersion++;await u.save();await audit(req,'user.status',u.id,before,u.status,req.body.reason);res.json({user:safeUser(u)})})
-router.get('/admin/care/payments',...admin,async(req,res)=>list(res,Booking,{'payment.orderId':{$exists:true}},req,[{path:'mother expert',select:'name'}],'-request.noteCipher -notes'))
+router.get('/admin/care/payments',...admin,async(req,res)=>list(res,Booking,{'payment.orderId':{$exists:true}},req,[{path:'mother expert',select:'name'}],'-request.noteCipher -notes -meeting.url'))
 router.get('/admin/care/inquiries',...admin,async(req,res)=>list(res,Inquiry,{},req))
 router.patch('/admin/care/inquiries/:id',...admin,async(req,res)=>{assert(['new','in_progress','resolved'].includes(req.body.status),'Invalid status.');await Inquiry.updateOne({_id:id(req.params.id)},{$set:{status:req.body.status}});await audit(req,'inquiry.status',req.params.id,null,req.body.status,'Status updated');res.json({ok:true})})
 router.get('/admin/care/moderation',...admin,async(req,res)=>res.json({reviews:await Review.find({reportReason:{$exists:true,$ne:''}}).populate('mother expert','name'),messages:await Message.find({reported:true}).select('_id thread sender createdAt')}))

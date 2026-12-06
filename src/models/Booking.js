@@ -22,6 +22,19 @@ const bookingSchema = new mongoose.Schema(
     service: { type: mongoose.Schema.Types.ObjectId, ref: 'Service' },
     mode: { type: String, enum: ['instant','request'] },
     startAt: Date, endAt: Date, durationMin: Number,
+    reservedMinutes: { type: [Number], default: undefined, select: false },
+    meeting: {
+      revision: String,
+      state: { type: String, enum: ['pending', 'ready', 'cancelled'] },
+      url: String,
+      notice: { type: String, enum: ['confirmed', 'rescheduled', 'reassigned'] },
+      noticePending: Boolean,
+    },
+    retiredMeetings: {
+      type: [{ _id: false, revision: String, expert: { type: mongoose.Schema.Types.ObjectId, ref: 'User' } }],
+      default: undefined,
+      select: false,
+    },
     request: { date: String, window: String, noteCipher: String, expiresAt: Date },
     proposals: [Date], holdUntil: Date, rescheduled: { type: Boolean, default: false },
     payment: { kind: String, amount: Number, orderId: String, paymentId: String, status: String, captured: Boolean, creditUsed: Boolean, refundedInr: {type:Number,default:0}, refundFraction: Number, refundState: String, refundReason: String, refunded: { type:Boolean, default:false } },
@@ -43,7 +56,16 @@ const bookingSchema = new mongoose.Schema(
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     status: { type: String, enum: statuses, default: 'requested', index: true },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      transform(_document, booking) {
+        delete booking.reservedMinutes
+        delete booking.retiredMeetings
+        return booking
+      },
+    },
+  }
 )
 
 // Database-level guard: two active bookings cannot take the same expert, day and time slot, even under concurrent requests.
@@ -51,6 +73,21 @@ bookingSchema.index(
   { expertKey: 1, dateKey: 1, timeSlot: 1 },
   { unique: true, partialFilterExpression: { status: { $in: activeStatuses } } }
 )
+
+bookingSchema.index(
+  { expertKey: 1, reservedMinutes: 1 },
+  {
+    name: 'booking_minutes',
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ['held', 'confirmed', 'in_progress'] },
+      'reservedMinutes.0': { $exists: true },
+    },
+  },
+)
+
+bookingSchema.index({ expert: 1, dateKey: 1, status: 1 })
+bookingSchema.index({ expert: 1, startAt: 1, status: 1 })
 
 export { interests, timeSlots, statuses, activeStatuses }
 export default mongoose.model('Booking', bookingSchema)

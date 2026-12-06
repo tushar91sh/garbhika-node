@@ -7,20 +7,37 @@ import { paymentMock,razor } from './integrations.js'
 import { onConfirmed,refundBooking,transaction,alert } from './booking.js'
 import { plans,DAY } from './policy.js'
 export async function processPayment(payment) {
- const b=await Booking.findOne({'payment.orderId':payment.order_id});if(!b){await groupPayment(payment);return}
- assert(payment.currency==='INR'&&payment.amount===Math.round(b.payment.amount*100),'Payment amount/currency mismatch.',400)
- if(b.payment.captured && b.payment.paymentId===payment.id)return
- if(!['authorized','captured'].includes(payment.status))return
- b.payment.paymentId=payment.id;b.payment.status=payment.status;b.payment.captured=payment.status==='captured'
- if(['cancelled_by_mother','cancelled_by_expert','cancelled_by_admin','declined','expired'].includes(b.status)){
-   await b.save();if(b.payment.captured)await refundBooking(b,b.payment.refundFraction||1);return
+ if (!['authorized', 'captured'].includes(payment.status)) return
+ const captured = payment.status === 'captured'
+ for (let attempt = 0; attempt < 3; attempt++) {
+   const booking = await Booking.findOne({ 'payment.orderId': payment.order_id })
+   if (!booking) { await groupPayment(payment); return }
+   assert(payment.currency === 'INR' && payment.amount === Math.round(booking.payment.amount * 100), 'Payment amount/currency mismatch.', 400)
+   if (booking.payment.captured && booking.payment.paymentId === payment.id) {
+     if (booking.status === 'confirmed') await onConfirmed(booking, { repeat: true })
+     return
+   }
+
+   const terminal = ['cancelled', 'cancelled_by_mother', 'cancelled_by_expert', 'cancelled_by_admin', 'declined', 'expired'].includes(booking.status)
+   const expired = booking.status === 'held' && +booking.holdUntil <= Date.now()
+   const status = terminal ? booking.status : expired ? 'expired' :
+     captured && booking.status === 'held' ? 'confirmed' : booking.status
+   const result = await Booking.findOneAndUpdate({
+     _id: booking.id, status: booking.status, updatedAt: booking.updatedAt,
+     'payment.captured': booking.payment.captured ?? { $exists: false },
+   }, { $set: {
+     status,
+     'payment.paymentId': payment.id,
+     'payment.status': payment.status,
+     'payment.captured': captured,
+   } }, { new: true })
+   if (!result) continue
+
+   if (captured && (terminal || expired)) await refundBooking(result, result.payment.refundFraction || 1)
+   if (result.status === 'confirmed') await onConfirmed(result)
+   return
  }
- if(b.mode==='instant' || b.status==='held'){
-   if(b.holdUntil && +b.holdUntil<Date.now()){b.status='expired';await b.save();if(b.payment.captured)await refundBooking(b,1);return}
-   if(payment.status==='captured')b.status='confirmed'
- }
- await b.save()
- if(b.status==='confirmed')await onConfirmed(b)
+ assert(false, 'Booking changed during payment processing. Retry the payment update.', 409)
 }
 export async function paymentWebhook(req,res,next) {
  try{

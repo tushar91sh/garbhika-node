@@ -36,9 +36,15 @@ test('approval reaches expert existing session; customer visibility follows serv
  t.mock.method(User,'findById',async id=>String(id)===admin.id?admin:expert)
  t.mock.method(User,'updateOne',async(_q,change)=>{Object.assign(expert,change.$set);return {modifiedCount:1,matchedCount:1}})
  t.mock.method(Expert,'findById',async()=>e);t.mock.method(Expert,'findOne',async()=>e)
- t.mock.method(Expert,'find',()=>({populate:()=>({sort:()=>({lean:async()=>[{...e,user:expert}]})})}))
+ t.mock.method(Expert,'find',()=>{
+  const paged={sort:()=>paged,skip:()=>paged,limit:()=>paged,populate:()=>paged,lean:async()=>[{...e,user:expert}]}
+  return paged
+ })
+ t.mock.method(Expert,'countDocuments',async()=>1)
  const query=data=>({then:(ok,bad)=>Promise.resolve(data).then(ok,bad),lean:async()=>data})
- t.mock.method(Service,'find',()=>query(services));t.mock.method(Availability,'findOne',()=>query({...hours,allowInstant:false}))
+ t.mock.method(Service,'find',()=>query(services))
+ t.mock.method(Availability,'find',()=>query([{...hours,expert:expert.id,allowInstant:false}]))
+ t.mock.method(Availability,'findOne',()=>query({...hours,allowInstant:false}))
  t.mock.method(AuditLog,'create',async()=>({}));t.mock.method(Notification,'create',async()=>({id:'notice'}));t.mock.method(Job,'updateOne',async()=>({}))
  const token=u=>jwt.sign({sub:u.id,purpose:'access',version:0},process.env.JWT_SECRET)
  const app=createApp(),expertToken=token(expert),get=path=>request(app).get('/api'+path).set('Authorization','Bearer '+expertToken)

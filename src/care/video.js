@@ -7,6 +7,7 @@ export async function joinToken(booking,user,{audioOnly=false}={}) {
  assert(['confirmed','in_progress'].includes(booking.status),'This session is not confirmed.',409)
  assert(String(booking.mother)===user.id||String(booking.expert)===user.id,'You are not a session participant.',403)
  assert(Date.now()>=+booking.startAt-10*MIN&&Date.now()<=+booking.endAt+15*MIN,'Join opens 10 minutes before the session and closes 15 minutes after the end.',403)
+ assert(!booking.meeting?.revision, 'Use the Google Meet link in your session details.', 409)
  const room=await roomFor(booking)
  const data=await daily('/meeting-tokens',{properties:{room_name:room.name,user_id:user.id,user_name:user.name,start_video_off:audioOnly,is_owner:user.role==='expert',nbf:Math.floor((+booking.startAt-10*MIN)/1000),exp:Math.floor((+booking.endAt+15*MIN)/1000),enable_recording:false}})
  return {url:room.url,token:data.token}

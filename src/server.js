@@ -6,6 +6,7 @@ import { createApp } from './app.js'
 import { connectDatabase } from './config/db.js'
 import { provisionAdmin } from './services/admin.js'
 import { logger } from './config/logger.js'
+import Booking from './models/Booking.js'
 
 const port = Number(process.env.PORT || 5000)
 const missing = ['MONGODB_URI', 'JWT_SECRET'].filter(
@@ -37,6 +38,7 @@ async function start() {
   }
   await loadHealthKey()
   await connectDatabase()
+  await Booking.createIndexes()
   await provisionAdmin()
   const stopJobs = await startJobs()
   const server = createApp().listen(port, () =>

@@ -123,26 +123,65 @@ router.get('/expert/attention',...expert,async(req,res)=>{
  const a=await Availability.findOne({expert:req.user.id});if(!a?.weekly?.length)items.push({title:'No weekly availability',detail:'Add open hours in Calendar.'})
  res.json({items})
 })
-router.get('/experts',async(req,res)=>{
- const filter={'verification.status':'approved'}
- // Keep approved profiles visible before setup is complete. Booking endpoints
- // still enforce active accounts, valid credentials and booking readiness.
- if(req.query.service){const eligible=await Service.find({type:req.query.service,active:true}).distinct('expert');filter.user={$in:eligible}}
- const page=Math.max(1,Number(req.query.page)||1),limit=Math.max(1,Math.min(100,Number(req.query.limit)||25)),items=[];let total=0
- if(req.query.date)assert(/^\d{4}-\d{2}-\d{2}$/.test(req.query.date)&&Number.isFinite(Date.parse(req.query.date)),'Invalid date.')
- const all=await Expert.find(filter).populate('user','name status').sort({createdAt:1}).lean();total=all.length
- for(const e of all.slice((page-1)*limit,page*limit)){
-  if(!e.user)continue;const services=await Service.find({expert:e.user._id,active:true}).lean();const availability=await Availability.findOne({expert:e.user._id}).lean();const readiness=bookingReadiness(e,e.user,services,availability)
-  let nextAvailable=null
-  const from=req.query.date||istDate(),to=req.query.date||istDate(new Date(Date.now()+7*DAY))
-  for(const service of services.filter(s=>readiness.listed&&readiness.modes.instant&&(!req.query.service||s.type===req.query.service))){
-   try{const slots=await slotsFor(e.user._id,service._id,from,to,{limit:1});service.nextAvailable=slots[0]?.startAt||null;if(service.nextAvailable&&(!nextAvailable||+service.nextAvailable<+nextAvailable))nextAvailable=service.nextAvailable}catch(err){/* one expert's provider error must not break the directory */}
+router.get('/experts', async (req, res) => {
+  const filter = { 'verification.status': 'approved' }
+  if (req.query.service) filter.user = { $in: await Service.distinct('expert', { type: req.query.service, active: true }) }
+  const requestedPage = Number(req.query.page)
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
+  const limit = Math.max(1, Math.min(100, Math.trunc(Number(req.query.limit) || 25)))
+  if (req.query.date) assert(/^\d{4}-\d{2}-\d{2}$/.test(req.query.date) && Number.isFinite(Date.parse(req.query.date)), 'Invalid date.')
+  const includeAvailability = req.query.includeAvailability !== 'false'
+  const [profiles, total] = await Promise.all([
+    Expert.find(filter).sort({ createdAt: 1, _id: 1 }).skip((page - 1) * limit).limit(limit).populate('user', 'name status').lean(),
+    Expert.countDocuments(filter),
+  ])
+
+  const expertIds = profiles.filter(profile => profile.user).map(profile => profile.user._id)
+  const [services, availability] = await Promise.all([
+    Service.find({ expert: { $in: expertIds }, active: true }).lean(),
+    Availability.find({ expert: { $in: expertIds } }).lean(),
+  ])
+  const servicesByExpert = new Map()
+  for (const service of services) {
+    const key = String(service.expert)
+    if (!servicesByExpert.has(key)) servicesByExpert.set(key, [])
+    servicesByExpert.get(key).push(service)
   }
-  const bookable=readiness.listed
-  const unavailableReasons=readiness.checks.filter(check=>!check.done).map(check=>check.label)
-  items.push({_id:e._id,user:{_id:e.user._id,name:e.user.name},headline:e.headline,bio:e.bio,city:e.city,languages:e.languages,yearsExp:e.yearsExp,photoUrl:e.photoUrl,rating:e.rating,reviewCount:e.reviewCount,isCoach:e.isCoach,accepting:e.accepting===true,serviceTypes:e.serviceTypes||[],services,nextAvailable,bookable,unavailableReasons,bookingModes:readiness.modes,verification:{status:'approved'}})
- }
- res.set('Cache-Control','no-store').json({experts:items,items,page,limit,total,paymentRequired:Boolean(process.env.RAZORPAY_KEY_ID&&process.env.RAZORPAY_KEY_SECRET)})
+  const availabilityByExpert = new Map(availability.map(row => [String(row.expert), row]))
+  const from = req.query.date || istDate()
+  const to = req.query.date || istDate(new Date(Date.now() + 7 * DAY))
+  const items = []
+  for (const e of profiles) {
+    if (!e.user) continue
+    const key = String(e.user._id)
+    const offered = servicesByExpert.get(key) || []
+    const readiness = bookingReadiness(e, e.user, offered, availabilityByExpert.get(key))
+    let nextAvailable = null
+    if (includeAvailability && readiness.listed && readiness.modes.instant) {
+      for (const service of offered) {
+        if (req.query.service && service.type !== req.query.service) continue
+        try {
+          const slots = await slotsFor(e.user._id, service._id, from, to, { limit: 1 })
+          service.nextAvailable = slots[0]?.startAt || null
+          if (service.nextAvailable && (!nextAvailable || service.nextAvailable < nextAvailable)) nextAvailable = service.nextAvailable
+        } catch {
+          // One expert's calendar failure should leave the directory available.
+        }
+      }
+    }
+    items.push({
+      _id: e._id, user: { _id: e.user._id, name: e.user.name }, headline: e.headline, bio: e.bio,
+      city: e.city, languages: e.languages, yearsExp: e.yearsExp, photoUrl: e.photoUrl, rating: e.rating,
+      reviewCount: e.reviewCount, isCoach: e.isCoach, accepting: e.accepting === true, serviceTypes: e.serviceTypes || [],
+      services: offered, nextAvailable, bookable: readiness.listed, bookingModes: readiness.modes,
+      unavailableReasons: readiness.checks.filter(check => !check.done).map(check => check.label),
+      verification: { status: 'approved' },
+    })
+  }
+  res.set('Cache-Control', 'no-store').json({
+    ...(includeAvailability ? { experts: items } : {}), items, page, limit, total,
+    paymentRequired: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+  })
 })
 router.get('/community/posts',...mother,async(req,res)=>{
  const page=Math.max(1,Number(req.query.page)||1),limit=25
