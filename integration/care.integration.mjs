@@ -153,8 +153,9 @@ test('expert application stays draft until all documents are submitted, then sup
  const approval={status:'approved',checks:[true,true,true,true,true]}
  assert.equal((await as(admin,'patch','/admin/experts/'+profile.id+'/verification').send(approval)).status,400)
  const ids={}
+ const credentialPhoto='iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAHUlEQVQokWP4TyJgGNVABGAgRhEyGNVADKB9KAEAr639H8LdEzEAAAAASUVORK5CYII='
  for(const kind of ['identity','degree','registration','insurance']){
-  const file=await as(user,'post','/care/documents').send({name:kind+'.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4\nTest credential').toString('base64')});assert.equal(file.status,201,JSON.stringify(file.body));ids[kind]=file.body.document._id
+  const file=await as(user,'post','/care/documents').send({name:kind+'.png',mime:'image/png',base64:credentialPhoto});assert.equal(file.status,201,JSON.stringify(file.body));ids[kind]=file.body.document._id
   const data={documentId:ids[kind],kind,...(['registration','insurance'].includes(kind)?{expiresOn:'2032-12-31'}:{})}
   if(kind==='insurance')assert.equal((await as(user,'post','/expert/profile/credentials').send({...data,expiresOn:null})).status,400)
   assert.equal((await as(user,'post','/expert/profile/credentials').send(data)).status,201)
@@ -168,7 +169,7 @@ test('expert application stays draft until all documents are submitted, then sup
  assert.equal((await review('insurance','rejected')).status,200)
  assert.equal((await as(admin,'patch','/admin/experts/'+profile.id+'/verification').send({status:'more_info',checks:[true,true,true,true,false],reason:'Replace unreadable insurance'})).status,200)
  const state=await as(user,'get','/expert/profile/application');assert.equal(state.body.reason,'Replace unreadable insurance');assert.equal(state.body.checklist.find(x=>x.kind==='insurance').status,'rejected');assert.equal((await submit()).status,400)
- const replacement=await as(user,'post','/care/documents').send({name:'new-insurance.pdf',mime:'application/pdf',base64:Buffer.from('%PDF-1.4\nReplacement').toString('base64')});ids.insurance=replacement.body.document._id
+ const replacement=await as(user,'post','/care/documents').send({name:'new-insurance.png',mime:'image/png',base64:credentialPhoto});ids.insurance=replacement.body.document._id
  assert.equal((await as(mother,'post','/expert/profile/credentials').send({documentId:ids.insurance,kind:'identity'})).status,403)
  assert.equal((await as(user,'post','/expert/profile/credentials').send({documentId:ids.insurance,kind:'insurance',expiresOn:'2032-12-31'})).status,201)
  assert.equal((await submit()).status,200);assert.equal((await review('insurance')).status,200)

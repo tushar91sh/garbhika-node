@@ -24,6 +24,21 @@ import { ensureBody, requestId } from './middleware/requestId.js'
 
 morgan.token('id', (req) => req.id)
 
+// Larger quotas apply only to the explicitly enabled staging load-test deployment.
+function stagingLoadLimit(name, normalLimit, loadTestLimit) {
+  if (process.env.GARBHIKA_DEPLOYMENT !== 'staging' ||
+      process.env.GARBHIKA_STAGING_LOAD_TEST !== 'true') {
+    return normalLimit
+  }
+  const configured = process.env[name]
+  if (configured === undefined) return loadTestLimit
+  const limit = Number(configured)
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error(`${name} must be a positive integer.`)
+  }
+  return limit
+}
+
 export function createApp() {
   const app = express()
   // Number of reverse proxies in front of the API (Render/Heroku = 1; Cloudflare + host = 2).
@@ -38,16 +53,27 @@ export function createApp() {
   app.use(express.json({ limit: '15mb' }))
   app.use(ensureBody)
   app.use(morgan(process.env.NODE_ENV === 'production' ? ':id :remote-addr :method :url :status :res[content-length] - :response-time ms' : 'dev'))
-  app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 900, standardHeaders: 'draft-8', legacyHeaders: false }))
+  app.use('/api', rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: stagingLoadLimit('GARBHIKA_LOAD_API_LIMIT', 900, 30000),
+    standardHeaders: 'draft-8',
+    legacyHeaders: false
+  }))
   // Background account synchronization is a read; keep the strict quota for login/OTP mutations.
   const strict = (limit, windowMs = 60 * 60 * 1000) => rateLimit({ windowMs, limit, standardHeaders: 'draft-8', legacyHeaders: false })
   app.post('/api/inquiries', strict(10))
   app.post(['/api/newsletter/subscribe', '/api/community/join'], strict(20))
   app.post('/api/auth/forgot-password', strict(8))
   app.post('/api/auth/admin/login', strict(10, 15 * 60 * 1000))
-  app.post('/api/care/documents', strict(60))
-  app.get('/api/experts/:id/slots', strict(300, 15 * 60 * 1000))
-  app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, skip: req => req.method === 'GET' && req.path === '/me' }), authRoutes)
+  app.post(['/api/care/documents', '/api/expert/profile/verification-image'], strict(60))
+  app.get('/api/experts/:id/slots', strict(
+    stagingLoadLimit('GARBHIKA_LOAD_SLOTS_LIMIT', 300, 12000), 15 * 60 * 1000
+  ))
+  app.use('/api/auth', rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: stagingLoadLimit('GARBHIKA_LOAD_AUTH_LIMIT', 30, 500),
+    skip: req => req.method === 'GET' && req.path === '/me'
+  }), authRoutes)
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'garbhika-api' }))
   app.use('/api',documentRoutes)
   app.use('/api',groupRoutes)

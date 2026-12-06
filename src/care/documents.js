@@ -1,32 +1,67 @@
 import { uploadPrivate,downloadUrl } from './storage.js'
-import net from 'node:net'
 import { Router } from 'express'
+import sharp from 'sharp'
 import { Document,Expert,Message,Thread } from './models.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuth,requireRole } from '../middleware/auth.js'
 import { assert,clean } from '../utils/validation.js'
 import { encryptBuffer,decryptBuffer } from './security.js'
 import { isAdmin } from './policy.js'
 const router=Router()
-async function scan(buffer) {
- if(!process.env.CLAMAV_HOST){assert(process.env.NODE_ENV!=='production','Configure CLAMAV_HOST before uploading documents in production.',503);return}
- await new Promise((resolve,reject)=>{
-  const socket=net.connect(Number(process.env.CLAMAV_PORT||3310),process.env.CLAMAV_HOST),chunks=[]
-  socket.setTimeout(15000,()=>socket.destroy(new Error('Virus scanner timed out.')))
-  socket.on('error',reject);socket.on('data',d=>chunks.push(d));socket.on('end',()=>Buffer.concat(chunks).toString().includes('stream: OK')?resolve():reject(Object.assign(new Error('Attachment rejected by the virus scanner.'),{status:400})))
-  socket.on('connect',()=>{socket.write('zINSTREAM\0');for(let i=0;i<buffer.length;i+=65536){const b=buffer.subarray(i,i+65536),n=Buffer.alloc(4);n.writeUInt32BE(b.length);socket.write(n);socket.write(b)}socket.write(Buffer.alloc(4))})
- })
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png']
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+let encodingImage = false
+
+function matchesFileType(buffer, mime) {
+  if (mime === 'image/png') return buffer.subarray(0, 8).equals(PNG_SIGNATURE)
+  return buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255
 }
-router.post('/care/documents',requireAuth,async(req,res)=>{
- const b=req.body;assert(['application/pdf','image/jpeg','image/png'].includes(b.mime),'Only PDF, JPG and PNG are accepted.')
- assert(typeof b.base64==='string'&&/^[A-Za-z0-9+/]*={0,2}$/.test(b.base64),'Invalid file encoding.')
- assert(await Document.countDocuments({owner:req.user.id})<50,'Document limit reached. Contact support to upload more.',429)
- const buffer=Buffer.from(b.base64,'base64');assert(buffer.length>0&&buffer.length<=10*1024*1024,'File must be between 1 byte and 10 MB.')
- const valid=b.mime==='application/pdf'?buffer.subarray(0,5).toString()==='%PDF-':b.mime==='image/png'?buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):buffer[0]===255&&buffer[1]===216&&buffer[2]===255
- assert(valid,'The file content does not match its file type.');await scan(buffer)
- const s3Key=await uploadPrivate(buffer,b.mime)
- const document=await Document.create({owner:req.user.id,name:clean(b.name).replace(/[\\/\r\n]/g,'_').slice(0,150)||'attachment',mime:b.mime,...(s3Key?{s3Key}:{cipher:encryptBuffer(buffer)}),size:buffer.length})
- res.status(201).json({document:{_id:document.id,name:document.name,mime:document.mime,size:document.size}})
-})
+
+function readImage(body) {
+  const { base64, mime } = body
+  assert(IMAGE_MIME_TYPES.includes(mime), 'Choose a JPG or PNG image.', 415)
+  assert(typeof base64 === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(base64), 'Invalid file encoding.')
+  const buffer = Buffer.from(base64, 'base64')
+  assert(buffer.length > 0 && buffer.length <= MAX_UPLOAD_BYTES, 'File must be between 1 byte and 10 MB.')
+  assert(matchesFileType(buffer, mime), 'The file content does not match its file type.')
+  return { buffer, name: clean(body.name).replace(/[\\/\r\n]/g, '_').slice(0, 150) || 'attachment' }
+}
+
+async function normalizeImage(input) {
+  assert(!encodingImage, 'Image processing is busy. Please retry in a moment.', 503)
+  encodingImage = true
+  try {
+    return await sharp(input, { failOn: 'warning', limitInputPixels: 24_000_000 })
+      .autoOrient()
+      .flatten({ background: '#ffffff' })
+      .resize({ width: 4000, height: 4000, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 90, chromaSubsampling: '4:4:4' })
+      .toBuffer()
+  } catch {
+    assert(false, 'Choose a valid JPG or PNG image under 24 megapixels.')
+  } finally {
+    encodingImage = false
+  }
+}
+
+async function uploadImage(req, res) {
+  const file = readImage(req.body)
+  const owner = req.user.id
+  assert(await Document.countDocuments({owner}) < 50, 'Document limit reached. Contact support to upload more.', 429)
+  const buffer = await normalizeImage(file.buffer)
+  assert(buffer.length <= MAX_UPLOAD_BYTES, 'The processed image exceeds 10 MB. Choose a smaller image.', 413)
+  const name = (file.name.replace(/\.[^.]+$/, '').slice(0, 146) || 'attachment') + '.jpg'
+  const mime = 'image/jpeg'
+  const s3Key = await uploadPrivate(buffer, mime)
+  const document = await Document.create({
+    owner, name, mime, size: buffer.length,
+    ...(s3Key ? { s3Key } : { cipher: encryptBuffer(buffer) })
+  })
+  res.status(201).json({ document: { _id: document.id, name: document.name, mime: document.mime, size: document.size } })
+}
+
+router.post('/care/documents', requireAuth, uploadImage)
+router.post('/expert/profile/verification-image', requireAuth, requireRole('expert'), uploadImage)
 router.get('/care/documents/:id',requireAuth,async(req,res)=>{
  const document=await Document.findById(req.params.id).select('+cipher +s3Key');assert(document,'Document not found.',404)
  let allowed=String(document.owner)===req.user.id
