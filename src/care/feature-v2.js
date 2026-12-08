@@ -1,6 +1,6 @@
 import {Router} from 'express'
 import mongoose from 'mongoose'
-import {requireAuth,requireRole} from '../middleware/auth.js'
+import {requireAuth,requireRole,requireAdminAccess} from '../middleware/auth.js'
 import {assert,clean} from '../utils/validation.js'
 import {Expert,Document,Task,TaskCheck,CareTemplate} from './models.js'
 import Booking from '../models/Booking.js'
