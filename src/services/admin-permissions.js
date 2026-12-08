@@ -47,15 +47,17 @@ export function hasAdminPermission(grants, permission) {
 export function permissionForAdminRequest(method, path) {
   const verb = String(method || '').toUpperCase()
   const route = String(path || '').split('?')[0]
+  // Care APIs are mounted at /api and keep their /admin/care prefix in req.path.
+  const careRoute = route.startsWith('/admin/care/') ? route.slice('/admin'.length) : route
 
   if (route === '/staff' || route.startsWith('/staff/')) return null
-  if (route === '/stats' || route === '/care/overview') return 'overview.read'
+  if (route === '/stats' || careRoute === '/care/overview') return 'overview.read'
 
-  if (route === '/care/experts') return 'experts.read'
+  if (careRoute === '/care/experts') return 'experts.read'
   if (/^\/admin\/experts\/[^/]+\/(?:verification|documents)(?:\/|$)/.test(route)) return 'experts.review'
   if (/^\/experts\/[^/]+\/(?:verification|documents)(?:\/|$)/.test(route)) return 'experts.review'
 
-  if (/^\/care\/(?:customers|users)(?:\/|$)/.test(route) || route === '/users' || /^\/users\/[^/]+$/.test(route))
+  if (/^\/care\/(?:customers|users)(?:\/|$)/.test(careRoute) || route === '/users' || /^\/users\/[^/]+$/.test(route))
     return verb === 'GET' || verb === 'HEAD' ? 'users.read' : 'users.manage'
   if (/^\/(?:admin\/)?users\/[^/]+\/status$/.test(route)) return 'users.manage'
   if (route === '/admin/users' || /^\/admin\/users\/[^/]+$/.test(route))
@@ -64,26 +66,26 @@ export function permissionForAdminRequest(method, path) {
   if (/refund/.test(route)) {
     return verb === 'GET' || verb === 'HEAD' ? 'payments.read' : 'payments.refund'
   }
-  if (/^\/care\/payments(?:\/|$)/.test(route)) return 'payments.read'
+  if (/^\/care\/payments(?:\/|$)/.test(careRoute)) return 'payments.read'
 
-  if (/^\/care\/bookings(?:\/|$)/.test(route))
+  if (/^\/care\/bookings(?:\/|$)/.test(careRoute))
     return verb === 'GET' || verb === 'HEAD' ? 'bookings.read' : 'bookings.manage'
   if (/^\/admin\/bookings(?:\/|$)/.test(route)) return 'bookings.manage'
 
-  if (/^\/care\/inquiries(?:\/|$)/.test(route))
+  if (/^\/care\/inquiries(?:\/|$)/.test(careRoute))
     return verb === 'GET' || verb === 'HEAD' ? 'inquiries.read' : 'inquiries.manage'
 
-  if (/^\/care\/moderation(?:\/|$)/.test(route) || /^\/admin\/reported-messages(?:\/|$)/.test(route) ||
+  if (/^\/care\/moderation(?:\/|$)/.test(careRoute) || /^\/admin\/reported-messages(?:\/|$)/.test(route) ||
       /^\/admin\/reviews(?:\/|$)/.test(route) || /^\/admin\/care\/community-reports(?:\/|$)/.test(route) ||
       /^\/admin\/community\/posts(?:\/|$)/.test(route))
     return verb === 'GET' || verb === 'HEAD' ? 'moderation.read' : 'moderation.manage'
 
-  if (/^\/care\/groups(?:\/|$)/.test(route))
+  if (/^\/care\/groups(?:\/|$)/.test(careRoute))
     return verb === 'GET' || verb === 'HEAD' ? 'groups.read' : 'groups.manage'
-  if (/^\/care\/payouts(?:\/|$)/.test(route) || /^\/admin\/payouts\/[^/]+\/mark-paid$/.test(route)) return 'payouts.read'
-  if (route === '/care/audit' || route.startsWith('/care/audit/') || route === '/audit' || route.startsWith('/audit/')) return 'audit.read'
-  if (/^\/care\/settings(?:\/|$)/.test(route)) return verb === 'GET' || verb === 'HEAD' ? 'settings.read' : 'settings.manage'
-  if (/^\/care\/templates(?:\/|$)/.test(route)) return verb === 'GET' || verb === 'HEAD' ? 'settings.read' : 'settings.manage'
+  if (/^\/care\/payouts(?:\/|$)/.test(careRoute) || /^\/admin\/payouts\/[^/]+\/mark-paid$/.test(route)) return 'payouts.read'
+  if (careRoute === '/care/audit' || careRoute.startsWith('/care/audit/') || route === '/audit' || route.startsWith('/audit/')) return 'audit.read'
+  if (/^\/care\/settings(?:\/|$)/.test(careRoute)) return verb === 'GET' || verb === 'HEAD' ? 'settings.read' : 'settings.manage'
+  if (/^\/care\/templates(?:\/|$)/.test(careRoute)) return verb === 'GET' || verb === 'HEAD' ? 'settings.read' : 'settings.manage'
 
   const legacyResource = route.match(/^\/([^/]+)(?:\/|$)/)?.[1]
   const legacyPermissions = {
