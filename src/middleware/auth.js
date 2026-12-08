@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken'
 import User from '../models/User.js'
 import { verified } from '../services/verification.js'
+import { hasAdminPermission, permissionForAdminRequest } from '../services/admin-permissions.js'
 export async function resolveUser(req) {
   const value = req.headers.authorization || ''
   if (!value.startsWith('Bearer ')) return null
@@ -14,7 +15,7 @@ export async function resolveUser(req) {
   const user = await User.findById(payload.sub)
   if (!user || payload.version !== (user.tokenVersion || 0)) return null
   if (['suspended','deleted'].includes(user.status)) return null
-  if (['admin','superadmin'].includes(user.role)) return user
+  if (['admin','superadmin','staff'].includes(user.role)) return user
   if (user.role==='expert' && user.status==='pending') return user
   return verified(user) ? user : null
 }
@@ -41,7 +42,7 @@ export async function requireAuth(req, res, next) {
   }
 }
 export function requireAdmin(req, res, next) {
-  if (!['admin','superadmin'].includes(req.user?.role))
+  if (!['admin','superadmin','staff'].includes(req.user?.role))
     return res.status(403).json({ message: 'Administrator access required.' })
   next()
 }
@@ -67,4 +68,14 @@ export function requireWritableWorkspace(req, res, next) {
     return res.status(403).json({ message: 'Workspace changes are available after expert approval.' })
   }
   next()
+}
+
+// Admins and superadmins keep their existing access. Delegated staff must match an explicit server-side permission.
+export function requireAdminAccess(req, res, next) {
+  if (['admin','superadmin'].includes(req.user?.role)) return next()
+  if (req.user?.role !== 'staff' || req.user.status !== 'active')
+    return res.status(403).json({ message: 'Administrator access is not available for this account.' })
+  const permission = permissionForAdminRequest(req.method, req.path, req.params?.resource)
+  if (permission && hasAdminPermission(req.user.adminPermissions, permission)) return next()
+  return res.status(403).json({ message: 'Your staff account does not have access to this action.' })
 }

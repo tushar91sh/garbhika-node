@@ -46,6 +46,7 @@ export function safeUser(user) {
     name: user.name,
     email: user.email,
     role: user.role,
+    ...(user.role === 'staff' ? { adminPermissions: user.adminPermissions || [] } : {}),
     interfaceLanguage:user.interfaceLanguage||null,
     status: user.status || 'active',
     createdAt: user.createdAt,

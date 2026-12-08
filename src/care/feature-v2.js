@@ -10,7 +10,7 @@ import {credentialBlock,validateCredentialInput,documentExpiry,requiredCredentia
 import {normalizeSchedule,scheduledOn,scheduleDates,scheduleLabel} from './schedules.js'
 import {slotsFor,alert} from './booking.js'
 import {DAY,istDate,validDate} from './policy.js'
-const router=Router(),expert=[requireAuth,requireRole('expert')],mother=[requireAuth,requireRole('mother')],admin=[requireAuth,requireRole('admin','superadmin')]
+const router=Router(),expert=[requireAuth,requireRole('expert')],mother=[requireAuth,requireRole('mother')],admin=[requireAuth,requireAdminAccess]
 const id=x=>{assert(mongoose.isValidObjectId(x),'Invalid identifier.');return x}
 async function client(req,motherId){assert(await Booking.exists({expert:req.user.id,mother:id(motherId),status:{$in:['confirmed','in_progress','completed']}}),'An eligible client booking is required.',403)}
 async function audit(req,action,target,before,after,reason){await AuditLog.create({actor:req.user.id,actorEmail:req.user.email,action,resource:'care',resourceId:String(target),details:{before,after,reason}})}

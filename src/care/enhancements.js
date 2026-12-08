@@ -8,7 +8,7 @@ import mongoose from 'mongoose'
 import User from '../models/User.js'
 import Booking from '../models/Booking.js'
 import AuditLog from '../models/AuditLog.js'
-import { requireAuth, requireRole, requireExpertWorkspaceRead, isReadOnlyExpert } from '../middleware/auth.js'
+import { requireAuth, requireRole, requireExpertWorkspaceRead, isReadOnlyExpert, requireAdminAccess } from '../middleware/auth.js'
 import { assert, clean } from '../utils/validation.js'
 import { Mother, Expert, Service, Availability, Note, Task, TaskCheck, Journal, LiveNote, RefundRequest, CareTemplate, Settings, Payout, Thread, Group, AccessLog, CommunityPost } from './models.js'
 import { requireMotherBookingProfile } from './mother-profile.js'
@@ -17,7 +17,7 @@ import { cancellationPolicy, DAY, MIN, istDate, plans, redFlags } from './policy
 import { encrypt, decrypt } from './security.js'
 import { sharedHealth } from './health.js'
 const router=Router()
-const mother=[requireAuth,requireRole('mother')], expert=[requireAuth,requireRole('expert')], admin=[requireAuth,requireRole('admin','superadmin')]
+const mother=[requireAuth,requireRole('mother')], expert=[requireAuth,requireRole('expert')], admin=[requireAuth,requireAdminAccess]
 const id=value=>{assert(mongoose.isValidObjectId(value),'Invalid identifier.');return value}
 async function audit(req,action,target,before,after,reason){await AuditLog.create({actor:req.user.id,actorEmail:req.user.email,action,resource:'care',resourceId:String(target),details:{before,after,reason}})}
 async function eligible(expertId,motherId){assert(await Booking.exists({expert:expertId,mother:motherId,status:{$in:['confirmed','in_progress','completed']}}),'An eligible client booking is required.',403)}

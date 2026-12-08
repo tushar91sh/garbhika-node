@@ -1,6 +1,7 @@
 import onboardingRoutes from './care/onboarding.js'
 import featureV2Routes from './care/feature-v2.js'
 import express from 'express'
+import mongoose from 'mongoose'
 import careRoutes from './care/routes.js'
 import enhancementRoutes from './care/enhancements.js'
 import googleRoutes from './care/google.js'
@@ -23,6 +24,7 @@ import { errorHandler, notFound } from './middleware/error.js'
 import { ensureBody, requestId } from './middleware/requestId.js'
 
 morgan.token('id', (req) => req.id)
+morgan.token('safe-url', (req) => req.path || '/')
 
 // Larger quotas apply only to the explicitly enabled staging load-test deployment.
 function stagingLoadLimit(name, normalLimit, loadTestLimit) {
@@ -43,7 +45,8 @@ export function createApp() {
   const app = express()
   // Number of reverse proxies in front of the API (Render/Heroku = 1; Cloudflare + host = 2).
   const hops = Number(process.env.TRUST_PROXY ?? 1)
-  app.set('trust proxy', Number.isFinite(hops) ? hops : 1)
+  if (!Number.isInteger(hops) || hops < 0 || hops > 4) throw new Error('TRUST_PROXY must be an integer from 0 to 4.')
+  app.set('trust proxy', hops)
   const origins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean)
   app.use(requestId)
   app.use(helmet())
@@ -52,7 +55,32 @@ export function createApp() {
   app.post('/api/webhooks/video',express.raw({type:'application/json',limit:'1mb'}),videoWebhook)
   app.use(express.json({ limit: '15mb' }))
   app.use(ensureBody)
-  app.use(morgan(process.env.NODE_ENV === 'production' ? ':id :remote-addr :method :url :status :res[content-length] - :response-time ms' : 'dev'))
+  app.use(morgan(process.env.NODE_ENV === 'production' ? ':id :remote-addr :method :safe-url :status :res[content-length] - :response-time ms' : 'dev'))
+  // Keep liveness/readiness probes independent of public API rate limits.
+  app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'garbhika-api' }))
+  app.get('/api/health/ready', (_req, res) => {
+    const databaseReady = mongoose.connection.readyState === 1
+    const healthKeyReady = process.env.NODE_ENV !== 'production' || /^[a-fA-F0-9]{64}$/.test(process.env.HEALTH_DATA_KEY || '')
+    const emailReady = Boolean(process.env.BREVO_API_KEY && process.env.BREVO_SENDER_EMAIL)
+    const privateStorageReady = !process.env.AWS_S3_BUCKET || Boolean(process.env.AWS_KMS_KEY_ID)
+    const integrations = {
+      email: emailReady ? 'configured' : 'not_configured',
+      privateDocumentStorage: process.env.AWS_S3_BUCKET ? (privateStorageReady ? 'configured' : 'misconfigured') : 'using_encrypted_database_storage',
+      googleCalendarAndMeet: process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.GOOGLE_REDIRECT_URI ? 'configured' : 'not_configured',
+      payments: process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET ? 'configured' : 'not_configured',
+      video: process.env.DAILY_API_KEY ? 'configured' : 'not_configured',
+      pushNotifications: process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY ? 'configured' : 'not_configured',
+    }
+    const ready = databaseReady && healthKeyReady && (process.env.NODE_ENV !== 'production' || emailReady) && privateStorageReady
+    const checks = {
+      database: databaseReady ? 'ready' : 'unavailable',
+      healthDataEncryption: healthKeyReady ? 'ready' : 'unavailable',
+      email: emailReady ? 'ready' : 'unavailable',
+      privateDocumentStorage: privateStorageReady ? 'ready' : 'misconfigured',
+      integrations,
+    }
+    res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', service: 'garbhika-api', checks })
+  })
   app.use('/api', rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: stagingLoadLimit('GARBHIKA_LOAD_API_LIMIT', 900, 30000),
@@ -74,7 +102,6 @@ export function createApp() {
     limit: stagingLoadLimit('GARBHIKA_LOAD_AUTH_LIMIT', 30, 500),
     skip: req => req.method === 'GET' && req.path === '/me'
   }), authRoutes)
-  app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'garbhika-api' }))
   app.use('/api',documentRoutes)
   app.use('/api',groupRoutes)
   app.use('/api',receiptRoutes)

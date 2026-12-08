@@ -44,7 +44,7 @@ export async function rotateSession(req,res) {
   assert(old,'Session expired. Sign in again.',401)
   const user=await User.findById(old.user)
   assert(user && user.status!=='suspended' && user.status!=='deleted' && (user.tokenVersion||0)===old.version,'Session expired.',401)
-  assert(['admin','superadmin'].includes(user.role)||user.role==='expert'&&user.status==='pending'||verified(user),'Verify your email to continue.',401)
+  assert(['admin','superadmin','staff'].includes(user.role)||user.role==='expert'&&user.status==='pending'||verified(user),'Verify your email to continue.',401)
   return issueSession(user,res)
 }
 export function clearCookie(res) {res.setHeader('Set-Cookie',`garbhika_refresh=; ${cookieOptions()}Max-Age=0`)}

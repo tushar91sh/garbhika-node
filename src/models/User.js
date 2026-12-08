@@ -17,11 +17,12 @@ const userSchema = new mongoose.Schema(
       trim: true,
     },
     passwordHash: { type: String, required: true, select: false },
-    role: { type: String, enum: ['user', 'mother', 'expert', 'admin', 'superadmin'], default: 'mother' },
+    role: { type: String, enum: ['user', 'mother', 'expert', 'admin', 'superadmin', 'staff'], default: 'mother' },
     status: { type: String, enum: ['active','pending','suspended','deleted'], default: 'active' },
     lastLoginAt: Date, interfaceLanguage:{type:String,default:null},
     notificationChannels: {email:{type:Boolean,default:true},inapp:{type:Boolean,default:true},push:{type:Boolean,default:false},whatsapp:{type:Boolean,default:false}}, notificationPhone:String,
-    adminUsername: { type: String, default: null },
+    adminUsername: { type: String, default: null, trim: true, lowercase: true },
+    adminPermissions: { type: [String], enum: ['overview.read','experts.read','experts.review','bookings.read','bookings.manage','users.read','users.manage','payments.read','payments.refund','inquiries.read','inquiries.manage','moderation.read','moderation.manage','groups.read','groups.manage','payouts.read','audit.read','settings.read'], default: [] },
     envManagedAdmin: { type: Boolean, default: false },
     adminCredentialFingerprint: { type: String, select: false },
     emailVerified: { type: Boolean, default: false },
@@ -53,6 +54,7 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true },
 )
+userSchema.index({ adminUsername: 1 }, { unique: true, partialFilterExpression: { adminUsername: { $type: 'string' } } })
 userSchema.methods.verifyPassword = function (password) {
   return bcrypt.compare(password, this.passwordHash)
 }

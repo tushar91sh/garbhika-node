@@ -125,8 +125,8 @@ router.post('/admin/login', async (req, res) => {
   )
   const user = await User.findOne({
     adminUsername: username,
-    role: { $in: ['admin','superadmin'] },
-    envManagedAdmin: true,
+    role: { $in: ['admin','superadmin','staff'] },
+    $or: [{ envManagedAdmin: true }, { role: 'staff', envManagedAdmin: { $ne: true } }],
   }).select('+passwordHash')
   assert(
     user && (await user.verifyPassword(password)),

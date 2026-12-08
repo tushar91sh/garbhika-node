@@ -6,6 +6,7 @@ import { requireAuth,requireRole } from '../middleware/auth.js'
 import { assert,clean } from '../utils/validation.js'
 import { encryptBuffer,decryptBuffer } from './security.js'
 import { isAdmin } from './policy.js'
+import { hasAdminPermission } from '../services/admin-permissions.js'
 const router=Router()
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 const IMAGE_MIME_TYPES = ['image/jpeg', 'image/png']
@@ -65,7 +66,8 @@ router.post('/expert/profile/verification-image', requireAuth, requireRole('expe
 router.get('/care/documents/:id',requireAuth,async(req,res)=>{
  const document=await Document.findById(req.params.id).select('+cipher +s3Key');assert(document,'Document not found.',404)
  let allowed=String(document.owner)===req.user.id
- if(!allowed&&isAdmin(req.user))allowed=!!await Expert.exists({user:document.owner,'verification.documents.documentId':document.id})
+ if(!allowed&&(isAdmin(req.user)||req.user.role==='staff'&&hasAdminPermission(req.user.adminPermissions,'experts.review')))
+  allowed=!!await Expert.exists({user:document.owner,'verification.documents.documentId':document.id})
  if(!allowed){const messages=await Message.find({'attachments.documentId':document.id}).distinct('thread');allowed=!!await Thread.exists({_id:{$in:messages},$or:[{mother:req.user.id},{expert:req.user.id}]})}
  assert(allowed,'Document not found.',404)
  if(document.s3Key)return res.set('Cache-Control','no-store').json({name:document.name,mime:document.mime,url:await downloadUrl(document.s3Key,document.name)})

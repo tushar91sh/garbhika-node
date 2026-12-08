@@ -16,7 +16,7 @@ import Inquiry from '../models/Inquiry.js'
 import Subscriber from '../models/Subscriber.js'
 import CommunityMember from '../models/CommunityMember.js'
 import AuditLog from '../models/AuditLog.js'
-import { requireAuth,requireRole,requireExpertWorkspaceRead,requireWritableWorkspace,isReadOnlyExpert } from '../middleware/auth.js'
+import { requireAuth,requireRole,requireExpertWorkspaceRead,requireWritableWorkspace,isReadOnlyExpert,requireAdminAccess } from '../middleware/auth.js'
 import { assert,clean,passwordOk,validEmail,safeUser } from '../utils/validation.js'
 import { Mother,Expert,Service,Availability,Note,Task,TaskCheck,Journal,Thread,Message,Group,Review,Subscription,Payout,Notification,AccessLog,Settings,CareTemplate,Document,GroupRegistration } from './models.js'
 import { encrypt,decrypt } from './security.js'
@@ -27,7 +27,7 @@ import { paymentMock,razor } from './integrations.js'
 import { joinToken } from './video.js'
 import { sharedHealth,notesFor,healthAccess } from './health.js'
 const router=Router()
-const auth=[requireAuth],mother=[requireAuth,requireRole('mother')],expert=[requireAuth,requireRole('expert')],admin=[requireAuth,requireRole('admin','superadmin')]
+const auth=[requireAuth],mother=[requireAuth,requireRole('mother')],expert=[requireAuth,requireRole('expert')],admin=[requireAuth,requireAdminAccess]
 const expertRead=[requireAuth,requireExpertWorkspaceRead]
 const id=(value)=>{assert(mongoose.isValidObjectId(value),'Invalid identifier.');return value}
 const page=req=>({page:Math.max(1,Number(req.query.page)||1),limit:Math.max(1,Math.min(100,Number(req.query.limit)||25))})
@@ -337,8 +337,8 @@ router.get('/admin/care/customers',...admin,async(req,res)=>{
  const p=page(req),items=await User.find(filter).select('name email role status').sort({name:1}).skip((p.page-1)*p.limit).limit(p.limit)
  res.json({items,...p,total:await User.countDocuments(filter)})
 })
-router.get('/admin/care/users',...admin,async(req,res)=>list(res,User,{},req,null,'name email role status createdAt'))
-router.patch('/admin/users/:id/status',...admin,async(req,res)=>{const u=await User.findById(id(req.params.id));assert(u&&u.id!==req.user.id,'Cannot change your own status.');assert(!isAdmin(u)||req.user.role==='superadmin','Only superadmin can manage administrators.',403);assert(['active','suspended'].includes(req.body.status)&&clean(req.body.reason).length>=3,'A status and reason are required.');const before=u.status;u.status=req.body.status;u.tokenVersion++;await u.save();await audit(req,'user.status',u.id,before,u.status,req.body.reason);res.json({user:safeUser(u)})})
+router.get('/admin/care/users',...admin,async(req,res)=>list(res,User,{role:{$nin:['admin','superadmin','staff']}},req,null,'name email role status createdAt'))
+router.patch('/admin/users/:id/status',...admin,async(req,res)=>{const u=await User.findById(id(req.params.id));assert(u&&u.id!==req.user.id,'Cannot change your own status.');assert(!['admin','superadmin','staff'].includes(u.role)||req.user.role==='superadmin','Only superadmin can manage administrative accounts.',403);assert(['active','suspended'].includes(req.body.status)&&clean(req.body.reason).length>=3,'A status and reason are required.');const before=u.status;u.status=req.body.status;u.tokenVersion++;await u.save();await audit(req,'user.status',u.id,before,u.status,req.body.reason);res.json({user:safeUser(u)})})
 router.get('/admin/care/payments',...admin,async(req,res)=>list(res,Booking,{'payment.orderId':{$exists:true}},req,[{path:'mother expert',select:'name'}],'-request.noteCipher -notes -meeting.url'))
 router.get('/admin/care/inquiries',...admin,async(req,res)=>list(res,Inquiry,{},req))
 router.patch('/admin/care/inquiries/:id',...admin,async(req,res)=>{assert(['new','in_progress','resolved'].includes(req.body.status),'Invalid status.');await Inquiry.updateOne({_id:id(req.params.id)},{$set:{status:req.body.status}});await audit(req,'inquiry.status',req.params.id,null,req.body.status,'Status updated');res.json({ok:true})})

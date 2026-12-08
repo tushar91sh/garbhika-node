@@ -11,7 +11,7 @@ export function errorHandler(error, req, res, _next) {
     return res.status(400).json({ message: 'Some information needs attention. Please review the form and try again.', requestId: req.id })
   }
   const status = error.status || 500
-  if (status >= 500) logger.error('Unhandled error', { requestId: req.id, path: req.originalUrl, error: error.message, stack: error.stack })
+  if (status >= 500) logger.error('Unhandled error', { requestId: req.id, path: req.path, error: error.message, stack: error.stack })
   const production = process.env.NODE_ENV === 'production'
   const productionFailure = production && status >= 500
   const rawMessage = error.userMessage || error.message || ''
