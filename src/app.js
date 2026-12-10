@@ -1,7 +1,7 @@
 import onboardingRoutes from './care/onboarding.js'
 import featureV2Routes from './care/feature-v2.js'
 import express from 'express'
-import { liveSitemap } from './routes/sitemap.routes.js'
+import { renderSitemap } from './routes/render-sitemap.js'
 import mongoose from 'mongoose'
 import careRoutes from './care/routes.js'
 import enhancementRoutes from './care/enhancements.js'
@@ -51,7 +51,7 @@ export function createApp() {
   const origins = (process.env.CLIENT_URL || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean)
   app.use(requestId)
   app.use(helmet())
-  app.get('/sitemap.xml', liveSitemap)
+  app.get('/sitemap.xml', renderSitemap)
   app.use(cors({ origin: origins, credentials: true }))
   app.post('/api/webhooks/razorpay',express.raw({type:'application/json',limit:'1mb'}),paymentWebhook)
   app.post('/api/webhooks/video',express.raw({type:'application/json',limit:'1mb'}),videoWebhook)
